@@ -151,6 +151,8 @@ class RealCookieBanner {
 			'activation_blocked' => self::borlabs_active(),
 			'privacy_replacement_supported' => PrivacyElementorPage::supported(),
 			'privacy_revision' => $privacy_target ? PrivacyElementorPage::revision( PrivacyElementorPage::snapshot( $privacy_target ) ) : null,
+			'privacy_variants' => array( 'with_maps', 'without_maps' ),
+			'configured_maps_variant' => 'complete' === $status ? self::configured_maps_variant() : null,
 		);
 	}
 
@@ -260,6 +262,12 @@ class RealCookieBanner {
 		}
 		if ( ! $resume && ( get_option( self::STATE ) || ! self::is_fresh() ) ) {
 			return self::error( 'rcb_already_configured', 'Vorhandene oder teilweise importierte Einstellungen wurden beibehalten.', 409 );
+		}
+		if ( $resume && ! empty( $input['deferActivation'] ) ) {
+			$variant = in_array( 'google-maps', array_column( $template['cookies'], 'post_name' ), true ) ? 'with_maps' : 'without_maps';
+			if ( $variant !== self::configured_maps_variant() ) {
+				return self::error( 'rcb_privacy_variant_mismatch', 'Die Auswahl zu Google Maps passt nicht zum vorhandenen Teilimport.', 409 );
+			}
 		}
 		$default_service = null;
 		if ( ! self::find_content( 'rcb-cookie', 'real-cookie-banner' ) ) {
@@ -413,6 +421,13 @@ class RealCookieBanner {
 			return self::error( 'rcb_busy', 'Auf dieser Website läuft bereits eine Banner-Einrichtung.', 409 );
 		}
 		try {
+			$variant = PrivacyElementorPage::template_variant( $input['privacyTemplate'] ?? null );
+			if ( null === $variant ) {
+				return self::error( 'rcb_privacy_template', 'Die Datenschutzerklärungs-Vorlage entspricht keiner freigegebenen Variante.', 400 );
+			}
+			if ( $variant !== self::configured_maps_variant() ) {
+				return self::error( 'rcb_privacy_variant_mismatch', 'Die Datenschutzerklärung und die Google-Maps-Einstellungen in Real Cookie Banner passen nicht zusammen.', 409 );
+			}
 			return PrivacyElementorPage::replace(
 				$targets['privacyPolicy'], $input['privacyTemplate'] ?? null, $input['privacyRevision'], $input['runKey'],
 				static function ( $check ) use ( $targets ) {
@@ -501,6 +516,7 @@ class RealCookieBanner {
 			'links' => $targets,
 			'banner_active' => (bool) General::getInstance()->isBannerActive(),
 			'activation_blocked' => self::borlabs_active(),
+			'configured_maps_variant' => self::configured_maps_variant(),
 		);
 	}
 
@@ -616,6 +632,12 @@ class RealCookieBanner {
 			return $post;
 		}
 		return false;
+	}
+
+	private static function configured_maps_variant() {
+		$service = (bool) self::find_content( 'rcb-cookie', 'google-maps' );
+		$blocker = (bool) self::find_content( 'rcb-blocker', 'google-maps' );
+		return $service === $blocker ? ( $service ? 'with_maps' : 'without_maps' ) : 'inconsistent';
 	}
 
 	private static function verify_links( $targets ) {

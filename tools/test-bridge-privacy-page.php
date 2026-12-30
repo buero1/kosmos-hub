@@ -36,7 +36,10 @@ namespace {
 
 	require __DIR__ . '/../wordpress-plugin/src/Abilities/PrivacyElementorPage.php';
 	$template = file_get_contents( __DIR__ . '/../server/app/templates/privacy_elementor_template.json' );
+	$without_maps = file_get_contents( __DIR__ . '/../server/app/templates/privacy_elementor_without_maps.json' );
 	$page = \KosmosBridge\Abilities\PrivacyElementorPage::class;
+	check( $page::template_variant( $template ) === 'with_maps', 'Recognize the approved Google Maps template.' );
+	check( $page::template_variant( $without_maps ) === 'without_maps', 'Recognize the approved template without Google Maps.' );
 	$GLOBALS['content'] = '<p>Previous privacy text.</p>';
 	$GLOBALS['meta'] = array( '_elementor_data' => array( '[{"old":"escaped \\ value"}]' ), '_wp_page_template' => array( 'default' ) );
 	$before = $page::snapshot( 62 );
@@ -57,5 +60,7 @@ namespace {
 	check( get_post_meta( 62, $page::BACKUP, true )['snapshot'] === $before, 'Keep the original page backup.' );
 	$result = $page::replace( 62, $template, $revision, $key, $success );
 	check( $result['privacy_replaced'] === true, 'Same confirmed run may be safely checked again.' );
+	$result = $page::replace( 62, $without_maps, $page::revision( $page::snapshot( 62 ) ), str_repeat( 'c', 32 ), $success );
+	check( $result['privacy_replaced'] === true, 'The template without Maps keeps the page ID and consent links.' );
 	echo "Bridge privacy-page contracts passed.\n";
 }

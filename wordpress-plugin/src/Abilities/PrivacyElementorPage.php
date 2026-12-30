@@ -5,6 +5,7 @@ defined( 'ABSPATH' ) || exit;
 
 final class PrivacyElementorPage {
 	const TEMPLATE_SHA256 = 'f529b1fce16383d2b92789e8da7ddc9e24d776ff4bff0c06adeacde683415ef2';
+	const TEMPLATE_WITHOUT_MAPS_SHA256 = '1efca0a0a4efda8c348442dae1025088058dcc1828c18d5b696bc2a8784c298b';
 	const BACKUP = '_kosmos_bridge_privacy_page_backup';
 	const ELEMENTS = '_elementor_data';
 	const MODE = '_elementor_edit_mode';
@@ -26,12 +27,22 @@ final class PrivacyElementorPage {
 		return hash( 'sha256', serialize( $snapshot ) );
 	}
 
+	public static function template_variant( $template ) {
+		if ( ! is_string( $template ) || strlen( $template ) > 262144 ) {
+			return null;
+		}
+		$hash = hash( 'sha256', $template );
+		if ( hash_equals( self::TEMPLATE_SHA256, $hash ) ) {
+			return 'with_maps';
+		}
+		return hash_equals( self::TEMPLATE_WITHOUT_MAPS_SHA256, $hash ) ? 'without_maps' : null;
+	}
+
 	public static function replace( $id, $template, $expected_revision, $run_key, callable $switch ) {
 		if ( ! self::supported() || ! shortcode_exists( 'rcb-consent' ) ) {
 			return new \WP_Error( 'rcb_privacy_dependencies', 'Elementor oder die Real-Cookie-Banner-Shortcodes fehlen.', array( 'status' => 409 ) );
 		}
-		if ( ! is_string( $template ) || strlen( $template ) > 262144 ||
-			! hash_equals( self::TEMPLATE_SHA256, hash( 'sha256', $template ) ) ) {
+		if ( null === self::template_variant( $template ) ) {
 			return new \WP_Error( 'rcb_privacy_template', 'Die Datenschutzerklärungs-Vorlage entspricht nicht der freigegebenen Datei.', array( 'status' => 400 ) );
 		}
 		$parsed = json_decode( $template, true );
