@@ -11,7 +11,8 @@ final class PrivacyElementorPage {
 	const MODE = '_elementor_edit_mode';
 
 	public static function supported() {
-		return did_action( 'elementor/loaded' ) && class_exists( '\Elementor\Core\Files\CSS\Post' );
+		return did_action( 'elementor/loaded' ) && class_exists( '\Elementor\Core\Files\CSS\Post' ) &&
+			class_exists( '\WP_HTML_Processor' ) && method_exists( '\WP_HTML_Processor', 'create_full_parser' );
 	}
 
 	public static function snapshot( $id ) {
@@ -58,7 +59,9 @@ final class PrivacyElementorPage {
 		}
 
 		$current = self::snapshot( $id );
-		$target = array( 'content' => '', 'elements' => array( $elements ), 'mode' => array( 'builder' ) );
+		// Elementor renders the document from post meta. Leave the classic WordPress fallback
+		// untouched so save_post hooks and post-content filters cannot rewrite it during rollback.
+		$target = array( 'content' => $current['content'], 'elements' => array( $elements ), 'mode' => array( 'builder' ) );
 		$backup = get_post_meta( $id, self::BACKUP, true );
 		$revision = self::revision( $current );
 		$same_run = is_array( $backup ) && ( $backup['run'] ?? '' ) === $run_key;
@@ -88,7 +91,7 @@ final class PrivacyElementorPage {
 				return $result + array( 'privacy_page' => $id, 'privacy_url' => get_permalink( $id ), 'privacy_replaced' => true );
 			}
 		} catch ( \Throwable $error ) {
-			$result = new \WP_Error( 'rcb_privacy_save', 'Die Elementor-Seite konnte nicht sicher übernommen werden.', array( 'status' => 502 ) );
+			$result = new \WP_Error( 'rcb_privacy_save_restored', 'Die Elementor-Seite konnte nicht sicher übernommen werden. Der ursprüngliche Inhalt ist bestätigt.', array( 'status' => 502 ) );
 		}
 		if ( $already_saved && ( ! $same_run || ! empty( $backup['complete'] ) ) ) {
 			return $result;
@@ -105,12 +108,18 @@ final class PrivacyElementorPage {
 	}
 
 	private static function write( $id, $snapshot ) {
-		$post = get_post( $id );
-		if ( $post->post_content !== $snapshot['content'] &&
-			is_wp_error( wp_update_post( wp_slash( array( 'ID' => $id, 'post_content' => $snapshot['content'] ) ), true ) ) ) {
+		if ( get_post( $id )->post_content !== $snapshot['content'] ) {
 			return false;
 		}
 		foreach ( array( self::ELEMENTS => 'elements', self::MODE => 'mode' ) as $meta => $key ) {
+			$current = get_post_meta( $id, $meta, false );
+			if ( $current === $snapshot[ $key ] ) {
+				continue;
+			}
+			if ( count( $current ) <= 1 && count( $snapshot[ $key ] ) === 1 ) {
+				update_post_meta( $id, $meta, wp_slash( $snapshot[ $key ][0] ) );
+				continue;
+			}
 			delete_post_meta( $id, $meta );
 			foreach ( $snapshot[ $key ] as $value ) {
 				add_post_meta( $id, $meta, wp_slash( $value ) );
@@ -128,10 +137,38 @@ final class PrivacyElementorPage {
 			'timeout' => 12, 'redirection' => 0, 'limit_response_size' => 2097152,
 			'headers' => array( 'Cache-Control' => 'no-cache' ),
 		) );
-		$html = html_entity_decode( wp_remote_retrieve_body( $response ), ENT_QUOTES, 'UTF-8' );
-		return 200 === (int) wp_remote_retrieve_response_code( $response ) &&
-			false !== strpos( $html, 'data-elementor-id="' . $id . '"' ) &&
-			1 === preg_match( '~<a\b[^>]*href="#consent-change"[^>]*>\s*Privatsphäre-Einstellungen ändern\s*</a>~u', $html ) &&
-			1 === preg_match( '~<a\b[^>]*href="#consent-history"[^>]*>\s*Historie der Privatsphäre-Einstellungen\s*</a>~u', $html );
+		if ( 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			return false;
+		}
+		// Match the RCB links using their stable classes and fragments, even when a
+		// theme or HTML optimizer changes the label markup or the relative URL.
+		$tags = \WP_HTML_Processor::create_full_parser( wp_remote_retrieve_body( $response ) );
+		if ( ! $tags ) {
+			return false;
+		}
+		$seen = array();
+		$depth = null;
+		while ( $tags->next_tag() ) {
+			$current_depth = $tags->get_current_depth();
+			if ( null !== $depth && $current_depth <= $depth ) {
+				break;
+			}
+			if ( null === $depth && (string) $id === $tags->get_attribute( 'data-elementor-id' ) ) {
+				$depth = $current_depth;
+			}
+			if ( null === $depth || 'A' !== $tags->get_tag() ) {
+				continue;
+			}
+			$href = $tags->get_attribute( 'href' );
+			if ( ! is_string( $href ) ) {
+				continue;
+			}
+			foreach ( array( 'change', 'history' ) as $action ) {
+				if ( $tags->has_class( 'rcb-sc-link-' . $action ) && 'consent-' . $action === wp_parse_url( $href, PHP_URL_FRAGMENT ) ) {
+					$seen[ $action ] = true;
+				}
+			}
+		}
+		return count( $seen ) === 2;
 	}
 }

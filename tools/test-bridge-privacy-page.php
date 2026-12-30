@@ -12,11 +12,33 @@ namespace {
 		public $code;
 		public function __construct( $code ) { $this->code = $code; }
 	}
+	final class WP_HTML_Processor {
+		private $tags;
+		private $index = -1;
+		private function __construct( $html ) {
+			$document = new DOMDocument();
+			$document->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET );
+			$this->tags = $document->getElementsByTagName( '*' );
+		}
+		public static function create_full_parser( $html ) { return new self( $html ); }
+		public function next_tag() { return ++$this->index < $this->tags->length; }
+		private function current() { return $this->tags->item( $this->index ); }
+		public function get_tag() { return strtoupper( $this->current()->tagName ); }
+		public function get_attribute( $attribute ) { return $this->current()->getAttribute( $attribute ); }
+		public function has_class( $class ) { return in_array( $class, preg_split( '/\s+/', $this->get_attribute( 'class' ) ), true ); }
+		public function get_current_depth() {
+			$depth = 0;
+			for ( $node = $this->current(); $node instanceof DOMElement; $node = $node->parentNode ) {
+				++$depth;
+			}
+			return $depth;
+		}
+	}
 	function did_action( $action ) { return 1; }
 	function shortcode_exists( $shortcode ) { return true; }
 	function wp_check_post_lock( $id ) { return false; }
 	function get_post( $id ) { return (object) array( 'ID' => $id, 'post_content' => $GLOBALS['content'] ); }
-	function wp_update_post( $post, $error ) { $GLOBALS['content'] = wp_unslash( $post['post_content'] ); return $post['ID']; }
+	function wp_update_post( $post, $error ) { throw new RuntimeException( 'Updating fallback would run unrelated WordPress post filters.' ); }
 	function wp_slash( $value ) { return is_array( $value ) ? array_map( 'wp_slash', $value ) : ( is_string( $value ) ? addslashes( $value ) : $value ); }
 	function wp_unslash( $value ) { return is_array( $value ) ? array_map( 'wp_unslash', $value ) : ( is_string( $value ) ? stripslashes( $value ) : $value ); }
 	function wp_json_encode( $value ) { return json_encode( $value ); }
@@ -31,6 +53,7 @@ namespace {
 	function wp_remote_get( $url, $args ) { return $GLOBALS['public_html']; }
 	function wp_remote_retrieve_response_code( $response ) { return 200; }
 	function wp_remote_retrieve_body( $response ) { return $response; }
+	function wp_parse_url( $url, $component ) { return parse_url( $url, $component ); }
 	function is_wp_error( $value ) { return $value instanceof WP_Error; }
 	function check( $condition, $message ) { if ( ! $condition ) { throw new RuntimeException( $message ); } }
 
@@ -50,13 +73,16 @@ namespace {
 	check( $result->code === 'rcb_privacy_conflict' && $page::snapshot( 62 ) === $before, 'Changed page must be protected.' );
 	$result = $page::replace( 62, $template . ' ', $revision, $key, $success );
 	check( $result->code === 'rcb_privacy_template' && $page::snapshot( 62 ) === $before, 'Unexpected template must be rejected.' );
-	$GLOBALS['public_html'] = '<main data-elementor-id="62"><a href="#consent-change">Privatsphäre-Einstellungen ändern</a></main>';
+	$change = '<a class="rcb-sc-link rcb-sc-link-change" href="/datenschutz/#consent-change"><span>Privatsphäre-Einstellungen ändern</span></a>';
+	$history = '<a href="#consent-history" class="rcb-sc-link-history rcb-sc-link">Historie der Privatsphäre-Einstellungen</a>';
+	$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . '</main><footer>' . $history . '</footer>';
 	$result = $page::replace( 62, $template, $revision, $key, $success );
 	check( $result->code === 'check_failed' && $page::snapshot( 62 ) === $before, 'Failed switch must restore both the builder data and original text.' );
-	$GLOBALS['public_html'] .= '<a href="#consent-history">Historie der Privatsphäre-Einstellungen</a>';
+	$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . $history . '</main>';
 	$result = $page::replace( 62, $template, $revision, $key, $success );
 	check( $result['privacy_page'] === 62 && $result['privacy_replaced'] === true, 'Keep the existing public page.' );
 	check( get_post_meta( 62, '_wp_page_template', true ) === 'default', 'Keep the existing page template.' );
+	check( $GLOBALS['content'] === $before['content'], 'Keep the classic WordPress fallback untouched.' );
 	check( get_post_meta( 62, $page::BACKUP, true )['snapshot'] === $before, 'Keep the original page backup.' );
 	$result = $page::replace( 62, $template, $revision, $key, $success );
 	check( $result['privacy_replaced'] === true, 'Same confirmed run may be safely checked again.' );
