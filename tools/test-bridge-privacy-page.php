@@ -43,8 +43,12 @@ namespace {
 	function wp_unslash( $value ) { return is_array( $value ) ? array_map( 'wp_unslash', $value ) : ( is_string( $value ) ? stripslashes( $value ) : $value ); }
 	function wp_json_encode( $value ) { return json_encode( $value ); }
 	function get_post_meta( $id, $key, $single ) { $values = $GLOBALS['meta'][ $key ] ?? array(); return $single ? ( $values[0] ?? '' ) : $values; }
-	function update_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ] = array( wp_unslash( $value ) ); }
-	function add_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ][] = wp_unslash( $value ); }
+	function sanitize_meta( $key, $value, $object_type, $subtype ) {
+		return '_elementor_data' === $key && is_string( $value ) && strlen( $value ) > 10000
+			? str_replace( '<br>', '<br />', $value ) : $value;
+	}
+	function update_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ] = array( sanitize_meta( $key, wp_unslash( $value ), 'post', 'page' ) ); }
+	function add_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ][] = sanitize_meta( $key, wp_unslash( $value ), 'post', 'page' ); }
 	function delete_post_meta( $id, $key ) { unset( $GLOBALS['meta'][ $key ] ); }
 	function clean_post_cache( $id ) {}
 	function get_permalink( $id ) { return 'https://example.test/datenschutz/'; }
@@ -81,6 +85,8 @@ namespace {
 	$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . $history . '</main>';
 	$result = $page::replace( 62, $template, $revision, $key, $success );
 	check( $result['privacy_page'] === 62 && $result['privacy_replaced'] === true, 'Keep the existing public page.' );
+	$encoded_template = wp_json_encode( json_decode( $template, true )['content'] );
+	check( get_post_meta( 62, '_elementor_data', true ) === sanitize_meta( '_elementor_data', $encoded_template, 'post', 'page' ), 'Verify the sanitized value that WordPress stores.' );
 	check( get_post_meta( 62, '_wp_page_template', true ) === 'default', 'Keep the existing page template.' );
 	check( $GLOBALS['content'] === $before['content'], 'Keep the classic WordPress fallback untouched.' );
 	check( get_post_meta( 62, $page::BACKUP, true )['snapshot'] === $before, 'Keep the original page backup.' );

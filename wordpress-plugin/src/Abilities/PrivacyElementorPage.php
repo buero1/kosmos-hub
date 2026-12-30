@@ -51,6 +51,13 @@ final class PrivacyElementorPage {
 		if ( ! is_string( $elements ) || empty( $parsed['content'] ) ) {
 			return new \WP_Error( 'rcb_privacy_template', 'Die Elementor-Vorlage konnte nicht gelesen werden.', array( 'status' => 400 ) );
 		}
+		// Elementor registers a metadata sanitizer in REST requests. Compare the
+		// persisted document against the result of that same WordPress sanitizer.
+		$sanitized = sanitize_meta( self::ELEMENTS, $elements, 'post', 'page' );
+		$sanitized_elements = is_string( $sanitized ) ? json_decode( $sanitized, true ) : null;
+		if ( ! is_array( $sanitized_elements ) || ! $sanitized_elements ) {
+			return new \WP_Error( 'rcb_privacy_template', 'Elementor hat keine gültigen Elemente aus der Vorlage übernommen.', array( 'status' => 409 ) );
+		}
 		if ( ! function_exists( 'wp_check_post_lock' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/post.php';
 		}
@@ -61,7 +68,8 @@ final class PrivacyElementorPage {
 		$current = self::snapshot( $id );
 		// Elementor renders the document from post meta. Leave the classic WordPress fallback
 		// untouched so save_post hooks and post-content filters cannot rewrite it during rollback.
-		$target = array( 'content' => $current['content'], 'elements' => array( $elements ), 'mode' => array( 'builder' ) );
+		$target = array( 'content' => $current['content'], 'elements' => array( $sanitized ), 'mode' => array( 'builder' ) );
+		$write_values = array_replace( $target, array( 'elements' => array( $elements ) ) );
 		$backup = get_post_meta( $id, self::BACKUP, true );
 		$revision = self::revision( $current );
 		$same_run = is_array( $backup ) && ( $backup['run'] ?? '' ) === $run_key;
@@ -76,10 +84,12 @@ final class PrivacyElementorPage {
 				return new \WP_Error( 'rcb_privacy_backup', 'Die Sicherung der Datenschutzseite konnte nicht bestätigt werden.', array( 'status' => 502 ) );
 			}
 		}
+		$checking = false;
 		try {
-			if ( ! $already_saved && ! self::write( $id, $target ) ) {
+			if ( ! $already_saved && ! self::write( $id, $write_values, $target ) ) {
 				throw new \RuntimeException();
 			}
+			$checking = true;
 			$result = $switch( static function () use ( $id ) {
 				return self::check_public_page( $id );
 			} );
@@ -91,7 +101,9 @@ final class PrivacyElementorPage {
 				return $result + array( 'privacy_page' => $id, 'privacy_url' => get_permalink( $id ), 'privacy_replaced' => true );
 			}
 		} catch ( \Throwable $error ) {
-			$result = new \WP_Error( 'rcb_privacy_save_restored', 'Die Elementor-Seite konnte nicht sicher übernommen werden. Der ursprüngliche Inhalt ist bestätigt.', array( 'status' => 502 ) );
+			$result = $checking
+				? new \WP_Error( 'rcb_privacy_check_error', 'Die Abschlussprüfung der Datenschutzseite konnte nicht ausgeführt werden.', array( 'status' => 502 ) )
+				: new \WP_Error( 'rcb_privacy_save_restored', 'Die Elementor-Daten konnten nicht gespeichert werden. Der ursprüngliche Inhalt ist bestätigt.', array( 'status' => 502 ) );
 		}
 		if ( $already_saved && ( ! $same_run || ! empty( $backup['complete'] ) ) ) {
 			return $result;
@@ -107,7 +119,7 @@ final class PrivacyElementorPage {
 		return $result;
 	}
 
-	private static function write( $id, $snapshot ) {
+	private static function write( $id, $snapshot, $expected = null ) {
 		if ( get_post( $id )->post_content !== $snapshot['content'] ) {
 			return false;
 		}
@@ -128,7 +140,7 @@ final class PrivacyElementorPage {
 		clean_post_cache( $id );
 		\Elementor\Core\Files\CSS\Post::create( $id )->delete();
 		delete_post_meta( $id, '_elementor_element_cache' );
-		return self::snapshot( $id ) === $snapshot;
+		return self::snapshot( $id ) === ( $expected ?? $snapshot );
 	}
 
 	private static function check_public_page( $id ) {
