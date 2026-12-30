@@ -1,0 +1,61 @@
+<?php
+namespace Elementor\Core\Files\CSS {
+	final class Post {
+		public static function create( $id ) { return new self(); }
+		public function delete() {}
+	}
+}
+
+namespace {
+	define( 'ABSPATH', __DIR__ );
+	final class WP_Error {
+		public $code;
+		public function __construct( $code ) { $this->code = $code; }
+	}
+	function did_action( $action ) { return 1; }
+	function shortcode_exists( $shortcode ) { return true; }
+	function wp_check_post_lock( $id ) { return false; }
+	function get_post( $id ) { return (object) array( 'ID' => $id, 'post_content' => $GLOBALS['content'] ); }
+	function wp_update_post( $post, $error ) { $GLOBALS['content'] = wp_unslash( $post['post_content'] ); return $post['ID']; }
+	function wp_slash( $value ) { return is_array( $value ) ? array_map( 'wp_slash', $value ) : ( is_string( $value ) ? addslashes( $value ) : $value ); }
+	function wp_unslash( $value ) { return is_array( $value ) ? array_map( 'wp_unslash', $value ) : ( is_string( $value ) ? stripslashes( $value ) : $value ); }
+	function wp_json_encode( $value ) { return json_encode( $value ); }
+	function get_post_meta( $id, $key, $single ) { $values = $GLOBALS['meta'][ $key ] ?? array(); return $single ? ( $values[0] ?? '' ) : $values; }
+	function update_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ] = array( wp_unslash( $value ) ); }
+	function add_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ][] = wp_unslash( $value ); }
+	function delete_post_meta( $id, $key ) { unset( $GLOBALS['meta'][ $key ] ); }
+	function clean_post_cache( $id ) {}
+	function get_permalink( $id ) { return 'https://example.test/datenschutz/'; }
+	function wp_generate_uuid4() { return 'test'; }
+	function add_query_arg( $key, $value, $url ) { return $url; }
+	function wp_remote_get( $url, $args ) { return $GLOBALS['public_html']; }
+	function wp_remote_retrieve_response_code( $response ) { return 200; }
+	function wp_remote_retrieve_body( $response ) { return $response; }
+	function is_wp_error( $value ) { return $value instanceof WP_Error; }
+	function check( $condition, $message ) { if ( ! $condition ) { throw new RuntimeException( $message ); } }
+
+	require __DIR__ . '/../wordpress-plugin/src/Abilities/PrivacyElementorPage.php';
+	$template = file_get_contents( __DIR__ . '/../server/app/templates/privacy_elementor_template.json' );
+	$page = \KosmosBridge\Abilities\PrivacyElementorPage::class;
+	$GLOBALS['content'] = '<p>Previous privacy text.</p>';
+	$GLOBALS['meta'] = array( '_elementor_data' => array( '[{"old":"escaped \\ value"}]' ), '_wp_page_template' => array( 'default' ) );
+	$before = $page::snapshot( 62 );
+	$revision = $page::revision( $before );
+	$key = str_repeat( 'a', 32 );
+	$success = static function ( $check ) { return $check() ? array( 'banner_active' => true ) : new WP_Error( 'check_failed' ); };
+	$result = $page::replace( 62, $template, str_repeat( 'b', 64 ), $key, $success );
+	check( $result->code === 'rcb_privacy_conflict' && $page::snapshot( 62 ) === $before, 'Changed page must be protected.' );
+	$result = $page::replace( 62, $template . ' ', $revision, $key, $success );
+	check( $result->code === 'rcb_privacy_template' && $page::snapshot( 62 ) === $before, 'Unexpected template must be rejected.' );
+	$GLOBALS['public_html'] = '<main data-elementor-id="62"><a href="#consent-change">Privatsphäre-Einstellungen ändern</a></main>';
+	$result = $page::replace( 62, $template, $revision, $key, $success );
+	check( $result->code === 'check_failed' && $page::snapshot( 62 ) === $before, 'Failed switch must restore both the builder data and original text.' );
+	$GLOBALS['public_html'] .= '<a href="#consent-history">Historie der Privatsphäre-Einstellungen</a>';
+	$result = $page::replace( 62, $template, $revision, $key, $success );
+	check( $result['privacy_page'] === 62 && $result['privacy_replaced'] === true, 'Keep the existing public page.' );
+	check( get_post_meta( 62, '_wp_page_template', true ) === 'default', 'Keep the existing page template.' );
+	check( get_post_meta( 62, $page::BACKUP, true )['snapshot'] === $before, 'Keep the original page backup.' );
+	$result = $page::replace( 62, $template, $revision, $key, $success );
+	check( $result['privacy_replaced'] === true, 'Same confirmed run may be safely checked again.' );
+	echo "Bridge privacy-page contracts passed.\n";
+}

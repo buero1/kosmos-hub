@@ -60,6 +60,9 @@ jobs:
       - name: Check revision-protected Yoast metadata
         run: php tools/test-bridge-seo.php
 
+      - name: Check privacy page replacement and rollback
+        run: php tools/test-bridge-privacy-page.php
+
       - name: Build plugin package and metadata
         id: package
         shell: bash

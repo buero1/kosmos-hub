@@ -14,6 +14,7 @@ class RealCookieBanner {
 	const PREFLIGHT = 'kosmos-bridge/real-cookie-banner-preflight';
 	const APPLY = 'kosmos-bridge/setup-real-cookie-banner';
 	const SWITCH = 'kosmos-bridge/switch-real-cookie-banner';
+	const FINISH_PRIVACY = 'kosmos-bridge/finish-borlabs-replacement';
 	const BORLABS = 'borlabs-cookie/borlabs-cookie.php';
 	const STATE = 'kosmos_bridge_real_cookie_banner_setup';
 	const LOCK = 'kosmos_bridge_real_cookie_banner_setup_lock';
@@ -47,8 +48,26 @@ class RealCookieBanner {
 					'properties' => $selection + array(
 						'template' => array( 'type' => 'string', 'maxLength' => 262144 ),
 						'resume' => array( 'type' => 'boolean' ),
+						'deferActivation' => array( 'type' => 'boolean' ),
 					),
 					'required' => array( 'legalNotice', 'privacyPolicy', 'template' ),
+					'additionalProperties' => false,
+				),
+				'meta' => self::meta( false ),
+			),
+			array(
+				'name' => self::FINISH_PRIVACY,
+				'label' => 'Borlabs-Wechsel mit Datenschutzseite abschließen',
+				'description' => 'Replaces the verified privacy page with the approved Elementor template and switches the banner.',
+				'category' => 'kosmos-bridge',
+				'input_schema' => array(
+					'type' => 'object',
+					'properties' => $selection + array(
+						'privacyTemplate' => array( 'type' => 'string', 'maxLength' => 262144 ),
+						'privacyRevision' => array( 'type' => 'string', 'pattern' => '^[a-f0-9]{64}$' ),
+						'runKey' => array( 'type' => 'string', 'pattern' => '^[a-f0-9]{32}$' ),
+					),
+					'required' => array( 'legalNotice', 'privacyPolicy', 'privacyTemplate', 'privacyRevision', 'runKey' ),
 					'additionalProperties' => false,
 				),
 				'meta' => self::meta( false ),
@@ -121,6 +140,7 @@ class RealCookieBanner {
 		} elseif ( class_exists( General::class ) && ! self::is_fresh() ) {
 			$status = 'configured';
 		}
+		$privacy_target = $selected['privacyPolicy'];
 		return array(
 			'status' => $status,
 			'pages' => array_values( $pages ),
@@ -129,6 +149,8 @@ class RealCookieBanner {
 			'switch_supported' => true,
 			'banner_active' => class_exists( General::class ) && (bool) General::getInstance()->isBannerActive(),
 			'activation_blocked' => self::borlabs_active(),
+			'privacy_replacement_supported' => PrivacyElementorPage::supported(),
+			'privacy_revision' => $privacy_target ? PrivacyElementorPage::revision( PrivacyElementorPage::snapshot( $privacy_target ) ) : null,
 		);
 	}
 
@@ -282,7 +304,7 @@ class RealCookieBanner {
 			unset( $definition );
 		}
 		unset( $service );
-		$enable_banner = ! empty( $template['settings']['SETTING_BANNER_ACTIVE'] ) && ! self::borlabs_active();
+		$enable_banner = ! empty( $template['settings']['SETTING_BANNER_ACTIVE'] ) && ! self::borlabs_active() && empty( $input['deferActivation'] );
 		if ( ! $resume ) {
 			$template['settings']['SETTING_BANNER_ACTIVE'] = false;
 			self::skip_matching_texts( $template );
@@ -368,7 +390,41 @@ class RealCookieBanner {
 		}
 	}
 
-	private static function switch_locked( $input ) {
+	public static function finish_privacy( $input ) {
+		if ( ! self::authorized() ) {
+			return self::error( 'rcb_forbidden', 'Ein authentifizierter Kosmos Hub ist erforderlich.', 403 );
+		}
+		$targets = array_intersect_key( $input, self::TARGETS );
+		if ( count( $targets ) !== 2 || count( array_unique( $targets ) ) !== 2 ||
+			'complete' !== get_option( self::STATE ) || ! class_exists( General::class ) || ! self::verify_links( $targets ) ) {
+			return self::error( 'rcb_switch_unverified', 'Die Bannerlinks müssen vor der Umschaltung verifiziert sein.', 409 );
+		}
+		foreach ( $targets as $id ) {
+			$post = is_int( $id ) ? get_post( $id ) : null;
+			if ( ! $post || 'page' !== $post->post_type || 'publish' !== $post->post_status || '' !== $post->post_password ) {
+				return self::error( 'rcb_invalid_page', 'Beide Zielseiten müssen öffentlich erreichbar sein.', 409 );
+			}
+		}
+		if ( ! is_string( $input['privacyRevision'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $input['privacyRevision'] ) ||
+			! is_string( $input['runKey'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $input['runKey'] ) ) {
+			return self::error( 'rcb_privacy_input', 'Die Datenschutz-Vorprüfung fehlt oder ist ungültig.', 400 );
+		}
+		if ( ! add_option( self::LOCK, 'running', '', false ) ) {
+			return self::error( 'rcb_busy', 'Auf dieser Website läuft bereits eine Banner-Einrichtung.', 409 );
+		}
+		try {
+			return PrivacyElementorPage::replace(
+				$targets['privacyPolicy'], $input['privacyTemplate'] ?? null, $input['privacyRevision'], $input['runKey'],
+				static function ( $check ) use ( $targets ) {
+					return self::switch_locked( $targets + array( 'replaceBorlabs' => true ), $check );
+				}
+			);
+		} finally {
+			delete_option( self::LOCK );
+		}
+	}
+
+	private static function switch_locked( $input, $page_check = null ) {
 		$targets = array_intersect_key( $input, self::TARGETS );
 		if ( 'complete' !== get_option( self::STATE ) || ! class_exists( General::class ) ||
 			count( $targets ) !== 2 || count( array_unique( $targets ) ) !== 2 ||
@@ -391,6 +447,9 @@ class RealCookieBanner {
 		}
 		$rcb_was_active = (bool) General::getInstance()->isBannerActive();
 		if ( $rcb_was_active && ! $borlabs_was_active ) {
+			if ( $page_check && ( ! self::check_switch_health() || ! $page_check() ) ) {
+				return self::error( 'rcb_privacy_unverified', 'Die öffentliche Datenschutzseite oder die Consent-Links konnten nicht bestätigt werden.', 502 );
+			}
 			return self::result( $targets ) + array( 'borlabs_replaced' => false );
 		}
 
@@ -403,7 +462,7 @@ class RealCookieBanner {
 			}
 			update_option( General::SETTING_BANNER_ACTIVE, true );
 			if ( ! General::getInstance()->isBannerActive() ||
-				! self::verify_links( $targets ) || ! self::check_switch_health() ) {
+				! self::verify_links( $targets ) || ! self::check_switch_health() || ( $page_check && ! $page_check() ) ) {
 				throw new \RuntimeException();
 			}
 		} catch ( \Throwable $error ) {

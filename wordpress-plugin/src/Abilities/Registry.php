@@ -64,6 +64,7 @@ class Registry {
 				RealCookieBanner::APPLY => 'apply',
 				RealCookieBanner::PREFLIGHT => 'preflight',
 				RealCookieBanner::SWITCH => 'switch_banner',
+				RealCookieBanner::FINISH_PRIVACY => 'finish_privacy',
 			);
 			$definition['execute_callback'] = array( RealCookieBanner::class, $callbacks[ $name ] );
 			wp_register_ability( $name, $definition );
@@ -2779,6 +2780,9 @@ class Registry {
 		}
 		if ( RealCookieBanner::SWITCH === $ability_name ) {
 			return RealCookieBanner::switch_banner( $input );
+		}
+		if ( RealCookieBanner::FINISH_PRIVACY === $ability_name ) {
+			return RealCookieBanner::finish_privacy( $input );
 		}
 		if ( RealCookieBanner::APPLY === $ability_name ) {
 			return RealCookieBanner::apply( $input );
