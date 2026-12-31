@@ -6,6 +6,13 @@ namespace Elementor\Core\Files\CSS {
 	}
 }
 
+namespace Elementor {
+	final class Plugin {
+		public static $instance;
+		public $elements_manager;
+	}
+}
+
 namespace {
 	define( 'ABSPATH', __DIR__ );
 	final class WP_Error {
@@ -65,6 +72,10 @@ namespace {
 	$template = file_get_contents( __DIR__ . '/../server/app/templates/privacy_elementor_template.json' );
 	$without_maps = file_get_contents( __DIR__ . '/../server/app/templates/privacy_elementor_without_maps.json' );
 	$page = \KosmosBridge\Abilities\PrivacyElementorPage::class;
+	\Elementor\Plugin::$instance = new \Elementor\Plugin();
+	\Elementor\Plugin::$instance->elements_manager = new class {
+		public function get_element_types( $name ) { return empty( $GLOBALS['containers_disabled'] ) ? new stdClass() : null; }
+	};
 	check( $page::template_variant( $template ) === 'with_maps', 'Recognize the approved Google Maps template.' );
 	check( $page::template_variant( $without_maps ) === 'without_maps', 'Recognize the approved template without Google Maps.' );
 	$GLOBALS['content'] = '<p>Previous privacy text.</p>';
@@ -73,10 +84,19 @@ namespace {
 	$revision = $page::revision( $before );
 	$key = str_repeat( 'a', 32 );
 	$success = static function ( $check ) { return $check() ? array( 'banner_active' => true ) : new WP_Error( 'check_failed' ); };
+	$GLOBALS['containers_disabled'] = true;
+	$result = $page::replace( 62, $template, $revision, $key, $success );
+	check( $result->code === 'rcb_privacy_containers_disabled' && $page::snapshot( 62 ) === $before, 'Reject a container template when Elementor does not render containers.' );
+	$GLOBALS['containers_disabled'] = false;
 	$result = $page::replace( 62, $template, str_repeat( 'b', 64 ), $key, $success );
 	check( $result->code === 'rcb_privacy_conflict' && $page::snapshot( 62 ) === $before, 'Changed page must be protected.' );
 	$result = $page::replace( 62, $template . ' ', $revision, $key, $success );
 	check( $result->code === 'rcb_privacy_template' && $page::snapshot( 62 ) === $before, 'Unexpected template must be rejected.' );
+	$GLOBALS['meta']['_elementor_data'] = array( wp_json_encode( array( str_repeat( 'x', 10001 ) . '<br>' ) ) );
+	$legacy = $page::snapshot( 62 );
+	$result = $page::replace( 62, $template, $page::revision( $legacy ), $key, $success );
+	check( $result->code === 'rcb_privacy_rollback_unsafe' && $page::snapshot( 62 ) === $legacy, 'Protect existing metadata that WordPress would change during rollback.' );
+	$GLOBALS['meta']['_elementor_data'] = $before['elements'];
 	$change = '<a class="rcb-sc-link rcb-sc-link-change" href="/datenschutz/#consent-change"><span>Privatsphäre-Einstellungen ändern</span></a>';
 	$history = '<a href="#consent-history" class="rcb-sc-link-history rcb-sc-link">Historie der Privatsphäre-Einstellungen</a>';
 	$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . '</main><footer>' . $history . '</footer>';

@@ -15,6 +15,11 @@ final class PrivacyElementorPage {
 			class_exists( '\WP_HTML_Processor' ) && method_exists( '\WP_HTML_Processor', 'create_full_parser' );
 	}
 
+	public static function supports_containers() {
+		return did_action( 'elementor/loaded' ) && class_exists( '\Elementor\Plugin' ) &&
+			null !== \Elementor\Plugin::$instance->elements_manager->get_element_types( 'container' );
+	}
+
 	public static function snapshot( $id ) {
 		$post = get_post( $id );
 		return array(
@@ -45,6 +50,9 @@ final class PrivacyElementorPage {
 		}
 		if ( null === self::template_variant( $template ) ) {
 			return new \WP_Error( 'rcb_privacy_template', 'Die Datenschutzerklärungs-Vorlage entspricht nicht der freigegebenen Datei.', array( 'status' => 400 ) );
+		}
+		if ( ! self::supports_containers() ) {
+			return new \WP_Error( 'rcb_privacy_containers_disabled', 'Elementor-Flexbox-Container sind auf dieser Website deaktiviert. Die Datenschutzvorlage benötigt Container.', array( 'status' => 409 ) );
 		}
 		$parsed = json_decode( $template, true );
 		$elements = wp_json_encode( $parsed['content'] );
@@ -78,6 +86,18 @@ final class PrivacyElementorPage {
 			return new \WP_Error( 'rcb_privacy_conflict', 'Die Datenschutzseite wurde seit dem Start geändert. Bitte den Ablauf erneut prüfen.', array( 'status' => 409 ) );
 		}
 		if ( ! $already_saved ) {
+			// A rollback uses the same WordPress metadata API as the write. Check
+			// that its sanitizers can retain the original values before changing them.
+			foreach ( array( self::ELEMENTS => 'elements', self::MODE => 'mode' ) as $meta => $key ) {
+				if ( $target[ $key ] === $current[ $key ] ) {
+					continue;
+				}
+				foreach ( $current[ $key ] as $value ) {
+					if ( sanitize_meta( $meta, $value, 'post', 'page' ) !== $value ) {
+						return new \WP_Error( 'rcb_privacy_rollback_unsafe', 'WordPress würde die vorhandenen Elementor-Daten bei einer Wiederherstellung verändern. Die Datenschutzseite wurde nicht geändert.', array( 'status' => 409 ) );
+					}
+				}
+			}
 			$backup = array( 'run' => $run_key, 'snapshot' => $current );
 			update_post_meta( $id, self::BACKUP, wp_slash( $backup ) );
 			if ( get_post_meta( $id, self::BACKUP, true ) !== $backup ) {
@@ -140,6 +160,9 @@ final class PrivacyElementorPage {
 		clean_post_cache( $id );
 		\Elementor\Core\Files\CSS\Post::create( $id )->delete();
 		delete_post_meta( $id, '_elementor_element_cache' );
+		if ( function_exists( 'w3tc_flush_post' ) ) {
+			w3tc_flush_post( $id );
+		}
 		return self::snapshot( $id ) === ( $expected ?? $snapshot );
 	}
 

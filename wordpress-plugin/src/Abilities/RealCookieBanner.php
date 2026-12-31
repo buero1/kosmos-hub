@@ -65,6 +65,7 @@ class RealCookieBanner {
 					'properties' => $selection + array(
 						'privacyTemplate' => array( 'type' => 'string', 'maxLength' => 262144 ),
 						'privacyRevision' => array( 'type' => 'string', 'pattern' => '^[a-f0-9]{64}$' ),
+					'enablePrivacyContainers' => array( 'type' => 'boolean' ),
 						'runKey' => array( 'type' => 'string', 'pattern' => '^[a-f0-9]{32}$' ),
 					),
 					'required' => array( 'legalNotice', 'privacyPolicy', 'privacyTemplate', 'privacyRevision', 'runKey' ),
@@ -150,6 +151,8 @@ class RealCookieBanner {
 			'banner_active' => class_exists( General::class ) && (bool) General::getInstance()->isBannerActive(),
 			'activation_blocked' => self::borlabs_active(),
 			'privacy_replacement_supported' => PrivacyElementorPage::supported(),
+			'privacy_containers_supported' => PrivacyElementorPage::supports_containers(),
+			'privacy_container_activation_supported' => true,
 			'privacy_revision' => $privacy_target ? PrivacyElementorPage::revision( PrivacyElementorPage::snapshot( $privacy_target ) ) : null,
 			'privacy_variants' => array( 'with_maps', 'without_maps' ),
 			'configured_maps_variant' => 'complete' === $status ? self::configured_maps_variant() : null,
@@ -428,6 +431,9 @@ class RealCookieBanner {
 			if ( $variant !== self::configured_maps_variant() ) {
 				return self::error( 'rcb_privacy_variant_mismatch', 'Die Datenschutzerklärung und die Google-Maps-Einstellungen in Real Cookie Banner passen nicht zusammen.', 409 );
 			}
+			if ( true === ( $input['enablePrivacyContainers'] ?? false ) ) {
+				return self::enable_privacy_containers( $targets['privacyPolicy'], $input['privacyRevision'] );
+			}
 			return PrivacyElementorPage::replace(
 				$targets['privacyPolicy'], $input['privacyTemplate'] ?? null, $input['privacyRevision'], $input['runKey'],
 				static function ( $check ) use ( $targets ) {
@@ -437,6 +443,31 @@ class RealCookieBanner {
 		} finally {
 			delete_option( self::LOCK );
 		}
+	}
+
+	private static function enable_privacy_containers( $page_id, $revision ) {
+		if ( ! hash_equals( $revision, PrivacyElementorPage::revision( PrivacyElementorPage::snapshot( $page_id ) ) ) ) {
+			return self::error( 'rcb_privacy_conflict', 'Die Datenschutzseite wurde seit dem Start geändert. Bitte den Ablauf erneut prüfen.', 409 );
+		}
+		if ( ! PrivacyElementorPage::supported() || ! class_exists( '\Elementor\Plugin' ) ) {
+			return self::error( 'rcb_privacy_dependencies', 'Elementor ist für die Datenschutzvorlage nicht verfügbar.', 409 );
+		}
+		if ( PrivacyElementorPage::supports_containers() ) {
+			return array( 'status' => 'containers_configured', 'privacy_page' => $page_id );
+		}
+		$manager = \Elementor\Plugin::$instance->experiments;
+		if ( ! is_callable( array( $manager, 'set_feature_state' ) ) ) {
+			return self::error( 'rcb_privacy_containers_unavailable', 'Diese Elementor-Version unterstützt die Aktivierung über die Bridge nicht.', 409 );
+		}
+		try {
+			$manager->set_feature_state( 'container', 'active' );
+		} catch ( \InvalidArgumentException $error ) {
+			return self::error( 'rcb_privacy_containers_unavailable', 'Elementor konnte die Container-Funktion nicht aktivieren.', 409 );
+		}
+
+		// Elementor registers its element types at runtime. Start the page
+		// replacement in a fresh request after checking support again.
+		return array( 'status' => 'containers_configured', 'privacy_page' => $page_id );
 	}
 
 	private static function switch_locked( $input, $page_check = null ) {
@@ -462,12 +493,13 @@ class RealCookieBanner {
 		}
 		$rcb_was_active = (bool) General::getInstance()->isBannerActive();
 		if ( $rcb_was_active && ! $borlabs_was_active ) {
-			if ( $page_check && ( ! self::check_switch_health() || ! $page_check() ) ) {
+			if ( $page_check && ( null !== self::switch_health_failure() || ! $page_check() ) ) {
 				return self::error( 'rcb_privacy_unverified', 'Die öffentliche Datenschutzseite oder die Consent-Links konnten nicht bestätigt werden.', 502 );
 			}
 			return self::result( $targets ) + array( 'borlabs_replaced' => false );
 		}
 
+		$failed_check = 'borlabs';
 		try {
 			if ( $borlabs_was_active ) {
 				deactivate_plugins( self::BORLABS, false, false );
@@ -475,9 +507,23 @@ class RealCookieBanner {
 					throw new \RuntimeException();
 				}
 			}
+			$failed_check = 'banner';
 			update_option( General::SETTING_BANNER_ACTIVE, true );
-			if ( ! General::getInstance()->isBannerActive() ||
-				! self::verify_links( $targets ) || ! self::check_switch_health() || ( $page_check && ! $page_check() ) ) {
+			if ( ! General::getInstance()->isBannerActive() ) {
+				throw new \RuntimeException();
+			}
+			$failed_check = 'links';
+			if ( ! self::verify_links( $targets ) ) {
+				throw new \RuntimeException();
+			}
+			$failed_check = 'health';
+			$health_failure = self::switch_health_failure();
+			if ( null !== $health_failure ) {
+				$failed_check = $health_failure;
+				throw new \RuntimeException();
+			}
+			$failed_check = 'privacy';
+			if ( $page_check && ! $page_check() ) {
 				throw new \RuntimeException();
 			}
 		} catch ( \Throwable $error ) {
@@ -485,18 +531,26 @@ class RealCookieBanner {
 			if ( $borlabs_was_active && ! self::borlabs_active() ) {
 				activate_plugin( self::BORLABS, '', false, false );
 			}
-			if ( $borlabs_was_active !== self::borlabs_active() ||
-				$rcb_was_active !== (bool) General::getInstance()->isBannerActive() ) {
-				return self::error( 'rcb_switch_rollback_failed', 'Die ursprünglichen Bannerzustände konnten nicht bestätigt werden.', 502 );
+			if ( $borlabs_was_active !== self::borlabs_active() || $rcb_was_active !== (bool) General::getInstance()->isBannerActive() ) {
+				return self::error( 'rcb_switch_rollback_failed', 'Die ursprünglichen Bannerzustände konnten nicht bestätigt werden. Bitte die Website prüfen.', 502 );
 			}
-			return self::error( 'rcb_switch_reverted', 'Die Website-Prüfung der Umschaltung ist fehlgeschlagen. Die ursprünglichen Bannerzustände wurden wiederhergestellt.', 502 );
+			$messages = array(
+				'borlabs' => 'Borlabs konnte nicht deaktiviert werden.',
+				'banner' => 'Real Cookie Banner wurde nicht als aktiv bestätigt.',
+				'links' => 'Die Seitenzuordnung im Banner konnte nicht bestätigt werden.',
+				'health' => 'Die Website-Prüfung konnte nicht ausgeführt werden.',
+				'home' => 'Der WordPress-interne Abruf der Startseite ist fehlgeschlagen.',
+				'rest' => 'Der WordPress-interne Abruf der REST-Schnittstelle ist fehlgeschlagen.',
+				'privacy' => 'Auf der öffentlichen Datenschutzseite wurden nicht beide Einwilligungslinks bestätigt.',
+			);
+			return self::error( 'rcb_switch_reverted_' . $failed_check, $messages[ $failed_check ], 502 );
 		}
 		return self::result( $targets ) + array( 'borlabs_replaced' => $borlabs_was_active );
 	}
 
-	private static function check_switch_health() {
+	private static function switch_health_failure() {
 		$nonce = wp_generate_uuid4();
-		foreach ( array( home_url( '/' ), rest_url() ) as $url ) {
+		foreach ( array( 'home' => home_url( '/' ), 'rest' => rest_url() ) as $check => $url ) {
 			$response = wp_remote_get( add_query_arg( 'kosmos_banner_check', $nonce, $url ), array(
 				'timeout' => 12,
 				'redirection' => 2,
@@ -504,10 +558,10 @@ class RealCookieBanner {
 				'headers' => array( 'Cache-Control' => 'no-cache' ),
 			) );
 			if ( 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
-				return false;
+				return $check;
 			}
 		}
-		return true;
+		return null;
 	}
 
 	private static function result( $targets ) {
