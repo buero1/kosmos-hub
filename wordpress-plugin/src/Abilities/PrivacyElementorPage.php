@@ -44,6 +44,113 @@ final class PrivacyElementorPage {
 		return hash_equals( self::TEMPLATE_WITHOUT_MAPS_SHA256, $hash ) ? 'without_maps' : null;
 	}
 
+	/**
+	 * Preserve the exact backup and calculate what the metadata API can restore.
+	 * Only allow CSS formatting differences in Elementor text-editor HTML.
+	 */
+	private static function rollback_expected( $snapshot, $target ) {
+		$expected = $snapshot;
+		foreach ( array( self::ELEMENTS => 'elements', self::MODE => 'mode' ) as $meta => $key ) {
+			if ( $target[ $key ] === $snapshot[ $key ] ) {
+				continue;
+			}
+			foreach ( $snapshot[ $key ] as $index => $value ) {
+				$sanitized = sanitize_meta( $meta, $value, 'post', 'page' );
+				if ( $sanitized === $value ) {
+					continue;
+				}
+				if ( self::ELEMENTS !== $meta || ! is_string( $value ) || ! is_string( $sanitized ) ||
+					sanitize_meta( $meta, $sanitized, 'post', 'page' ) !== $sanitized ) {
+					return null;
+				}
+				$original_data = json_decode( $value );
+				$sanitized_data = json_decode( $sanitized );
+				if ( ! is_array( $original_data ) || ! is_array( $sanitized_data ) ||
+					! self::equivalent_editor_data( $original_data, $sanitized_data ) ) {
+					return null;
+				}
+				$expected[ $key ][ $index ] = $sanitized;
+			}
+		}
+		return $expected;
+	}
+
+	private static function equivalent_editor_data( $original, $sanitized, $key = '' ) {
+		if ( $original === $sanitized ) {
+			return true;
+		}
+		if ( $original instanceof \stdClass && $sanitized instanceof \stdClass ) {
+			$original = get_object_vars( $original );
+			$sanitized = get_object_vars( $sanitized );
+		}
+		if ( is_array( $original ) && is_array( $sanitized ) && array_keys( $original ) === array_keys( $sanitized ) ) {
+			foreach ( $original as $name => $value ) {
+				if ( ! self::equivalent_editor_data( $value, $sanitized[ $name ], $name ) ) {
+					return false;
+				}
+			}
+			return true;
+		}
+		if ( 'editor' !== $key || ! is_string( $original ) || ! is_string( $sanitized ) ) {
+			return false;
+		}
+		$original_html = self::editor_html_tokens( $original );
+		return null !== $original_html && $original_html === self::editor_html_tokens( $sanitized );
+	}
+
+	private static function editor_html_tokens( $html ) {
+		if ( ! class_exists( '\WP_HTML_Tag_Processor' ) ) {
+			return null;
+		}
+
+		$tags = new \WP_HTML_Tag_Processor( $html );
+		$tokens = array();
+		while ( $tags->next_token() ) {
+			$type = $tags->get_token_type();
+			if ( '#text' === $type ) {
+				$tokens[] = array( $type, $tags->get_modifiable_text() );
+				continue;
+			}
+			$tag = $tags->get_tag();
+			if ( '#tag' !== $type || ! preg_match( '~^(?:A|B|BLOCKQUOTE|BR|CODE|DIV|EM|H[1-6]|HR|I|IMG|LI|OL|P|PRE|S|SPAN|STRONG|SUB|SUP|TABLE|TBODY|TD|TH|THEAD|TR|U|UL)$~D', $tag ?? '' ) ) {
+				return null;
+			}
+
+			$attributes = array();
+			foreach ( $tags->get_attribute_names_with_prefix( '' ) ?? array() as $name ) {
+				$value = $tags->get_attribute( $name );
+				if ( 'style' === $name && is_string( $value ) ) {
+					$value = self::normalize_inline_css( $value );
+					if ( null === $value ) {
+						return null;
+					}
+				}
+				$attributes[ $name ] = $value;
+			}
+			ksort( $attributes );
+			$void = in_array( $tag, array( 'BR', 'HR', 'IMG' ), true );
+			$tokens[] = array( $tag, $tags->is_tag_closer(), ! $void && $tags->has_self_closing_flag(), $attributes );
+		}
+		return $tags->paused_at_incomplete_token() ? null : $tokens;
+	}
+
+	private static function normalize_inline_css( $style ) {
+		$declarations = array();
+		foreach ( explode( ';', $style ) as $declaration ) {
+			$declaration = trim( $declaration, " \t\n\r\f" );
+			if ( '' === $declaration ) {
+				continue;
+			}
+			// Only normalize whitespace at declaration boundaries. Exclude
+			// escapes, comments, quoted strings, and custom properties.
+			if ( ! preg_match( '~^([a-zA-Z][a-zA-Z0-9-]*)[ \t\r\n\f]*:[ \t\r\n\f]*([a-zA-Z0-9#.%(),+! /\t\r\n\f-]+)$~D', $declaration, $matches ) ) {
+				return null;
+			}
+			$declarations[] = $matches[1] . ':' . $matches[2];
+		}
+		return implode( ';', $declarations );
+	}
+
 	public static function replace( $id, $template, $expected_revision, $run_key, callable $switch ) {
 		if ( ! self::supported() || ! shortcode_exists( 'rcb-consent' ) ) {
 			return new \WP_Error( 'rcb_privacy_dependencies', 'Elementor oder die Real-Cookie-Banner-Shortcodes fehlen.', array( 'status' => 409 ) );
@@ -86,17 +193,8 @@ final class PrivacyElementorPage {
 			return new \WP_Error( 'rcb_privacy_conflict', 'Die Datenschutzseite wurde seit dem Start geändert. Bitte den Ablauf erneut prüfen.', array( 'status' => 409 ) );
 		}
 		if ( ! $already_saved ) {
-			// A rollback uses the same WordPress metadata API as the write. Check
-			// that its sanitizers can retain the original values before changing them.
-			foreach ( array( self::ELEMENTS => 'elements', self::MODE => 'mode' ) as $meta => $key ) {
-				if ( $target[ $key ] === $current[ $key ] ) {
-					continue;
-				}
-				foreach ( $current[ $key ] as $value ) {
-					if ( sanitize_meta( $meta, $value, 'post', 'page' ) !== $value ) {
-						return new \WP_Error( 'rcb_privacy_rollback_unsafe', 'WordPress würde die vorhandenen Elementor-Daten bei einer Wiederherstellung verändern. Die Datenschutzseite wurde nicht geändert.', array( 'status' => 409 ) );
-					}
-				}
+			if ( null === self::rollback_expected( $current, $target ) ) {
+				return new \WP_Error( 'rcb_privacy_rollback_unsafe', 'WordPress würde die vorhandenen Elementor-Daten bei einer Wiederherstellung verändern. Die Datenschutzseite wurde nicht geändert.', array( 'status' => 409 ) );
 			}
 			$backup = array( 'run' => $run_key, 'snapshot' => $current );
 			update_post_meta( $id, self::BACKUP, wp_slash( $backup ) );
@@ -129,7 +227,8 @@ final class PrivacyElementorPage {
 			return $result;
 		}
 		try {
-			$restored = self::write( $id, $backup['snapshot'] );
+			$rollback_expected = self::rollback_expected( $backup['snapshot'], self::snapshot( $id ) );
+			$restored = null !== $rollback_expected && self::write( $id, $backup['snapshot'], $rollback_expected );
 		} catch ( \Throwable $error ) {
 			$restored = false;
 		}

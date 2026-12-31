@@ -51,6 +51,9 @@ namespace {
 	function wp_json_encode( $value ) { return json_encode( $value ); }
 	function get_post_meta( $id, $key, $single ) { $values = $GLOBALS['meta'][ $key ] ?? array(); return $single ? ( $values[0] ?? '' ) : $values; }
 	function sanitize_meta( $key, $value, $object_type, $subtype ) {
+		if ( '_elementor_data' === $key && isset( $GLOBALS['editor_sanitizer'] ) ) {
+			$value = $GLOBALS['editor_sanitizer']( $value );
+		}
 		return '_elementor_data' === $key && is_string( $value ) && strlen( $value ) > 10000
 			? str_replace( '<br>', '<br />', $value ) : $value;
 	}
@@ -114,5 +117,56 @@ namespace {
 	check( $result['privacy_replaced'] === true, 'Same confirmed run may be safely checked again.' );
 	$result = $page::replace( 62, $without_maps, $page::revision( $page::snapshot( 62 ) ), str_repeat( 'c', 32 ), $success );
 	check( $result['privacy_replaced'] === true, 'The template without Maps keeps the page ID and consent links.' );
+	$wordpress = getenv( 'BRIDGE_WORDPRESS_ROOT' );
+	if ( $wordpress ) {
+		$includes = $wordpress . '/wp-includes';
+		require $includes . '/class-wp-token-map.php';
+		require $includes . '/utf8.php';
+		spl_autoload_register( static function ( $class ) use ( $includes ) {
+			if ( 0 === strpos( $class, 'WP_HTML_' ) ) {
+				require $includes . '/html-api/class-' . strtolower( str_replace( '_', '-', $class ) ) . '.php';
+			}
+		} );
+		require $includes . '/html-api/html5-named-character-references.php';
+
+		$legacy_html = '<p style="color: red ;"><br /><a target="_blank" rel="noopener" href="/privacy/">Text</a></p>';
+		$canonical_html = '<p style="color:red"><br><a rel="noopener" target="_blank" href="/privacy/">Text</a></p>';
+		$document = static function ( $html ) {
+			return wp_json_encode( array( array( 'settings' => array( 'editor' => $html ) ) ) );
+		};
+		$original_data = $document( $legacy_html );
+		$normalized_data = $document( $canonical_html );
+		$GLOBALS['editor_sanitizer'] = static function ( $value ) use ( $original_data, $normalized_data ) {
+			return $value === $original_data ? $normalized_data : $value;
+		};
+		$GLOBALS['meta']['_elementor_data'] = array( $original_data );
+		$original = $page::snapshot( 62 );
+		$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . '</main>';
+		$result = $page::replace( 62, $template, $page::revision( $original ), str_repeat( 'd', 32 ), $success );
+		check( $result->code === 'check_failed', 'Equivalent markup can progress to the public-page check.' );
+		check( get_post_meta( 62, '_elementor_data', true ) === $normalized_data, 'Rollback restores the verified equivalent markup.' );
+		check( get_post_meta( 62, $page::BACKUP, true )['snapshot'] === $original, 'Keep the original markup in the backup on rollback.' );
+
+		$GLOBALS['meta']['_elementor_data'] = array( $original_data );
+		$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . $history . '</main>';
+		$result = $page::replace( 62, $template, $page::revision( $original ), str_repeat( 'e', 32 ), $success );
+		check( $result['privacy_replaced'] === true, 'Equivalent markup must not block a verified switch.' );
+
+		foreach ( array(
+			str_replace( 'color:red', 'color:blue', $canonical_html ),
+			str_replace( '/privacy/', '/other/', $canonical_html ),
+			str_replace( '>Text<', '>Other<', $canonical_html ),
+		) as $unsafe_html ) {
+			$unsafe_data = $document( $unsafe_html );
+			$GLOBALS['editor_sanitizer'] = static function ( $value ) use ( $original_data, $unsafe_data ) {
+				return $value === $original_data ? $unsafe_data : $value;
+			};
+			$GLOBALS['meta']['_elementor_data'] = array( $original_data );
+			$result = $page::replace( 62, $template, $page::revision( $original ), str_repeat( 'f', 32 ), $success );
+			check( $result->code === 'rcb_privacy_rollback_unsafe' && $page::snapshot( 62 ) === $original, 'Reject changed CSS values, links, or text before writing.' );
+		}
+		unset( $GLOBALS['editor_sanitizer'] );
+	}
+
 	echo "Bridge privacy-page contracts passed.\n";
 }
