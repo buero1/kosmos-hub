@@ -318,6 +318,7 @@ class RealCookieBanner {
 		$enable_banner = ! empty( $template['settings']['SETTING_BANNER_ACTIVE'] ) && ! self::borlabs_active() && empty( $input['deferActivation'] );
 		if ( ! $resume ) {
 			$template['settings']['SETTING_BANNER_ACTIVE'] = false;
+			$expected_import = $template;
 			self::skip_matching_texts( $template );
 			$importer = Import::instance( $template );
 			$importer->setCookieStatus( 'keep' );
@@ -326,10 +327,12 @@ class RealCookieBanner {
 			$importer->setBlockerSkipExisting( true );
 			$importer->setTcfVendorConfigurationStatus( 'keep' );
 			$importer->import();
-			foreach ( $importer->getMessages() as $message ) {
-				if ( 'error' === ( $message['severity'] ?? '' ) ) {
-					return self::error( 'rcb_import_failed', 'Real Cookie Banner hat beim Import einen Fehler gemeldet. Bitte die teilweise Einrichtung prüfen.', 502 );
-				}
+			$errors = array_filter( $importer->getMessages(), static function ( $message ) {
+				return 'error' === ( $message['severity'] ?? '' );
+			} );
+			if ( $errors && ( ! self::only_matching_option_errors( $errors, $expected_import, $importer->optionsMap( true ) ) ||
+				! self::can_resume( $expected_import, $targets ) ) ) {
+				return self::error( 'rcb_import_failed', 'Real Cookie Banner hat beim Import einen Fehler gemeldet. Bitte die teilweise Einrichtung prüfen.', 502 );
 			}
 		}
 
@@ -585,17 +588,56 @@ class RealCookieBanner {
 		return is_string( $value ) ? preg_replace( '~<br\s*/?>~i', '<br>', $value ) : $value;
 	}
 
+	private static function matches_imported_option( $option, $value ) {
+		$current = self::normalize_breaks( get_option( $option ) );
+		return $current === self::normalize_breaks( $value ) ||
+			( is_scalar( $value ) && $current === self::normalize_breaks( sanitize_option( $option, $value ) ) );
+	}
+
 	private static function skip_matching_texts( &$template ) {
 		$customize = \DevOwl\RealCookieBanner\Core::getInstance()->getBanner()->getCustomize();
 		$ids = $customize->localizeIds()['customizeIdsBanner']['settings'];
 		foreach ( $template['customizeBanner'] as $section => $settings ) {
 			foreach ( $settings as $key => $value ) {
 				$option = $ids[ $section ][ $key ] ?? null;
-				if ( $option && self::normalize_breaks( get_option( $option ) ) === self::normalize_breaks( $value ) ) {
+				if ( $option && self::matches_imported_option( $option, $value ) ) {
 					unset( $template['customizeBanner'][ $section ][ $key ] );
 				}
 			}
 		}
+	}
+
+	private static function only_matching_option_errors( $errors, $template, $settings_map ) {
+		$options = array();
+		foreach ( $template['settings'] as $key => $value ) {
+			if ( isset( $settings_map[ $key ] ) ) {
+				$options[ $settings_map[ $key ] ] = $value;
+			}
+		}
+		$customize = \DevOwl\RealCookieBanner\Core::getInstance()->getBanner()->getCustomize();
+		$ids = $customize->localizeIds()['customizeIdsBanner']['settings'];
+		foreach ( $template['customizeBanner'] as $section => $settings ) {
+			foreach ( $settings as $key => $value ) {
+				if ( isset( $ids[ $section ][ $key ] ) ) {
+					$options[ $ids[ $section ][ $key ] ] = $value;
+				}
+			}
+		}
+
+		// The importer reports update_option() returning false as an error,
+		// even when WordPress has already persisted the exact sanitized value.
+		$format = __( 'Setting/Option <code>%s</code> could not be updated. Skipped.', 'real-cookie-banner' );
+		$messages = array();
+		foreach ( $options as $option => $value ) {
+			$messages[ sprintf( $format, $option ) ] = $option;
+		}
+		foreach ( $errors as $error ) {
+			$option = $messages[ $error['message'] ?? '' ] ?? null;
+			if ( null === $option || ! self::matches_imported_option( $option, $options[ $option ] ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static function can_resume( $template, $targets ) {
