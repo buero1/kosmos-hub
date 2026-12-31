@@ -268,7 +268,7 @@ final class PrivacyElementorPage {
 	private static function check_public_page( $id ) {
 		$url = add_query_arg( 'kosmos_privacy_check', wp_generate_uuid4(), get_permalink( $id ) );
 		$response = wp_remote_get( $url, array(
-			'timeout' => 12, 'redirection' => 0, 'limit_response_size' => 2097152,
+			'timeout' => 20, 'redirection' => 0, 'limit_response_size' => 2097152,
 			'headers' => array( 'Cache-Control' => 'no-cache' ),
 		) );
 		if ( 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {

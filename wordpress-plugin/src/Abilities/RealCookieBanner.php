@@ -555,7 +555,7 @@ class RealCookieBanner {
 		$nonce = wp_generate_uuid4();
 		foreach ( array( 'home' => home_url( '/' ), 'rest' => rest_url() ) as $check => $url ) {
 			$response = wp_remote_get( add_query_arg( 'kosmos_banner_check', $nonce, $url ), array(
-				'timeout' => 12,
+				'timeout' => 'home' === $check ? 20 : 12,
 				'redirection' => 2,
 				'limit_response_size' => 524288,
 				'headers' => array( 'Cache-Control' => 'no-cache' ),

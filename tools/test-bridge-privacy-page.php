@@ -64,7 +64,7 @@ namespace {
 	function get_permalink( $id ) { return 'https://example.test/datenschutz/'; }
 	function wp_generate_uuid4() { return 'test'; }
 	function add_query_arg( $key, $value, $url ) { return $url; }
-	function wp_remote_get( $url, $args ) { return $GLOBALS['public_html']; }
+	function wp_remote_get( $url, $args ) { check( 20 === $args['timeout'], 'Allow slow uncached privacy requests.' ); return $GLOBALS['public_html']; }
 	function wp_remote_retrieve_response_code( $response ) { return 200; }
 	function wp_remote_retrieve_body( $response ) { return $response; }
 	function wp_parse_url( $url, $component ) { return parse_url( $url, $component ); }
