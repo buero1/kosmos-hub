@@ -64,6 +64,12 @@ class Registry {
 			wp_register_ability( $name, $definition );
 		}
 
+		$cache_refresh = PublicCacheRefresh::definition();
+		unset( $cache_refresh['name'] );
+		$cache_refresh['permission_callback'] = array( PublicCacheRefresh::class, 'authorized' );
+		$cache_refresh['execute_callback'] = array( PublicCacheRefresh::class, 'prepare' );
+		wp_register_ability( PublicCacheRefresh::PREPARE, $cache_refresh );
+
 		foreach ( RealCookieBanner::definitions() as $definition ) {
 			$name = $definition['name'];
 			unset( $definition['name'] );
@@ -2534,7 +2540,7 @@ class Registry {
 	 * @return array
 	 */
 	public static function get_fallback_abilities() {
-		return array_merge( AutoUpdatePolicy::definitions(), SeoMetadata::definitions(), RealCookieBanner::definitions(), SuperCacheProfile::definitions(), array(
+		return array_merge( AutoUpdatePolicy::definitions(), SeoMetadata::definitions(), RealCookieBanner::definitions(), SuperCacheProfile::definitions(), array( PublicCacheRefresh::definition() ), array(
 			array(
 				'name'          => 'kosmos-bridge/get-site-info',
 				'label'         => __( 'Get Site Info', 'kosmos-bridge' ),
@@ -2783,6 +2789,9 @@ class Registry {
 	 * @return array|null
 	 */
 	public static function execute_fallback_ability( $ability_name, $input = null ) {
+		if ( PublicCacheRefresh::PREPARE === $ability_name ) {
+			return PublicCacheRefresh::prepare();
+		}
 		if ( SuperCacheProfile::STATUS === $ability_name ) {
 			return SuperCacheProfile::status();
 		}
