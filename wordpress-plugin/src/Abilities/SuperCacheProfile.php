@@ -110,7 +110,7 @@ class SuperCacheProfile {
 			return self::error( 'expert_rules', 'Die bisherigen WP-Super-Cache-Regeln in .htaccess können nicht sicher entfernt werden.' );
 		}
 
-		$old_settings = array_intersect_key( $GLOBALS, self::SETTINGS );
+		$old_settings = array_intersect_key( $GLOBALS, self::settings() );
 		try {
 			if ( $previous['w3_active'] ) {
 				deactivate_plugins( self::W3 );
@@ -133,7 +133,7 @@ class SuperCacheProfile {
 				|| ! wp_cache_verify_config_file() || ! wpsc_check_advanced_cache() || ! wp_cache_check_global_config() ) {
 				throw new \RuntimeException( 'WP Super Cache konnte seine Konfigurationsdateien nicht einrichten.' );
 			}
-			foreach ( self::SETTINGS as $field => $value ) {
+			foreach ( self::settings() as $field => $value ) {
 				if ( ( ! isset( $GLOBALS[ $field ] ) || $GLOBALS[ $field ] != $value ) && ! wp_cache_setting( $field, $value ) ) {
 					throw new \RuntimeException( 'WP Super Cache konnte das Profil nicht speichern.' );
 				}
@@ -164,8 +164,16 @@ class SuperCacheProfile {
 		return array( 'w3_deactivated' => $previous['w3_active'], 'changed' => true );
 	}
 
+	private static function settings() {
+		// The plugin normally derives these when its settings screen is opened.
+		return self::SETTINGS + array(
+			'wp_cache_slash_check' => (int) ( '/' === substr( (string) get_option( 'permalink_structure' ), -1 ) ),
+			'wp_cache_home_path' => trailingslashit( (string) wp_parse_url( site_url(), PHP_URL_PATH ) ),
+		);
+	}
+
 	private static function matches_settings() {
-		foreach ( self::SETTINGS as $field => $value ) {
+		foreach ( self::settings() as $field => $value ) {
 			if ( ! isset( $GLOBALS[ $field ] ) || $GLOBALS[ $field ] != $value ) {
 				return false;
 			}
