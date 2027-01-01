@@ -124,6 +124,11 @@ class SuperCacheProfile {
 					throw new \RuntimeException( 'WordPress konnte WP Super Cache nicht aktivieren.' );
 				}
 			}
+			// W3 can remove WP_CACHE from wp-config.php while its value stays true in this request.
+			// WP Super Cache normally skips its file check when it sees that runtime value.
+			if ( $previous['w3_active'] ) {
+				$GLOBALS['wp_cache_check_wp_config'] = true;
+			}
 			if ( ! function_exists( 'wp_cache_setting' ) || ! function_exists( 'wpsc_check_advanced_cache' )
 				|| ! wp_cache_verify_config_file() || ! wpsc_check_advanced_cache() || ! wp_cache_check_global_config() ) {
 				throw new \RuntimeException( 'WP Super Cache konnte seine Konfigurationsdateien nicht einrichten.' );
