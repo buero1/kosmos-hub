@@ -130,7 +130,7 @@ class SuperCacheProfile {
 				$GLOBALS['wp_cache_check_wp_config'] = true;
 			}
 			if ( ! function_exists( 'wp_cache_setting' ) || ! function_exists( 'wpsc_check_advanced_cache' )
-				|| ! wp_cache_verify_config_file() || ! wpsc_check_advanced_cache() || ! wp_cache_check_global_config() ) {
+				|| ! wp_cache_verify_config_file() || ! wpsc_check_advanced_cache() || ! self::check_wp_cache_config() ) {
 				throw new \RuntimeException( 'WP Super Cache konnte seine Konfigurationsdateien nicht einrichten.' );
 			}
 			foreach ( self::settings() as $field => $value ) {
@@ -162,6 +162,19 @@ class SuperCacheProfile {
 		wp_clear_scheduled_hook( 'wp_cache_full_preload_hook' );
 		wp_cache_clear_cache();
 		return array( 'w3_deactivated' => $previous['w3_active'], 'changed' => true );
+	}
+
+	private static function check_wp_cache_config() {
+		// Activation can write WP_CACHE while this request still sees WordPress's false default.
+		// The Hub verifies the effective value in a separate request.
+		if ( defined( 'WP_CACHE' ) && ! WP_CACHE ) {
+			$file = is_file( ABSPATH . 'wp-config.php' ) ? ABSPATH . 'wp-config.php' : dirname( ABSPATH ) . '/wp-config.php';
+			$config = is_readable( $file ) ? file_get_contents( $file ) : false;
+			if ( is_string( $config ) && preg_match( '/^[\t ]*define\s*\(\s*([\x27"])WP_CACHE\1\s*,\s*true\s*\)\s*;/mi', $config ) ) {
+				return true;
+			}
+		}
+		return wp_cache_check_global_config();
 	}
 
 	private static function settings() {
