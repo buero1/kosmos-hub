@@ -10,11 +10,60 @@ namespace DevOwl\RealCookieBanner {
 	}
 }
 
+namespace DevOwl\RealCookieBanner\settings {
+	final class General {
+		const SETTING_BANNER_ACTIVE = 'test_banner_active';
+		public static function getInstance() { return new self(); }
+		public function isBannerActive() { return get_option( self::SETTING_BANNER_ACTIVE ); }
+	}
+}
+
+namespace KosmosBridge\Security {
+	final class SiteAuth {
+		public static function is_authenticated() { return true; }
+	}
+}
+
 namespace {
 	define( 'ABSPATH', __DIR__ );
 	function __( $message, $domain ) { return $message; }
 	function get_option( $name ) { return $GLOBALS['rcb_options'][ $name ] ?? false; }
 	function sanitize_option( $name, $value ) { return 'rcb_description' === $name ? trim( $value ) : $value; }
+	function update_option( $name, $value ) { $GLOBALS['rcb_options'][ $name ] = $value; }
+	function add_option( $name, $value ) {
+		if ( isset( $GLOBALS['rcb_options'][ $name ] ) ) { return false; }
+		update_option( $name, $value );
+		return true;
+	}
+	function delete_option( $name ) { unset( $GLOBALS['rcb_options'][ $name ] ); }
+	function get_post( $id ) { return $id === 8 ? $GLOBALS['combined_legal_page'] : null; }
+	function get_posts( $args ) {
+		return $args['post_type'] === 'rcb-banner-link' ? array(
+			(object) array( 'ID' => 101, 'post_status' => 'publish' ),
+			(object) array( 'ID' => 102, 'post_status' => 'publish' ),
+		) : array();
+	}
+	function get_post_meta( $id, $name, $single ) {
+		return array( 'pageType' => $id === 101 ? 'legalNotice' : 'privacyPolicy', 'pageId' => 8 )[ $name ] ?? array();
+	}
+	function is_plugin_active( $plugin ) { return $GLOBALS['test_borlabs_active']; }
+	function deactivate_plugins( $plugin, $silent, $network ) { $GLOBALS['test_borlabs_active'] = false; }
+	function activate_plugin( $plugin, $redirect, $network ) { $GLOBALS['test_borlabs_active'] = true; }
+	function is_multisite() { return false; }
+	function wp_generate_uuid4() { return 'test'; }
+	function home_url( $path ) { return 'https://example.test' . $path; }
+	function rest_url() { return home_url( '/wp-json/' ); }
+	function get_permalink( $id ) { return home_url( '/rechtliches/' ); }
+	function add_query_arg( $key, $value, $url ) { return $url . '?' . $key . '=' . $value; }
+	function wp_remote_get( $url, $args ) {
+		return strpos( $url, '/rechtliches/' ) !== false ? $GLOBALS['test_shared_status'] : 200;
+	}
+	function wp_remote_retrieve_response_code( $response ) { return $response; }
+	function is_wp_error( $result ) { return $result instanceof WP_Error; }
+	final class WP_Error {
+		public $code;
+		public function __construct( $code, $message, $data ) { $this->code = $code; }
+	}
 	function check( $condition, $message ) {
 		if ( ! $condition ) {
 			throw new RuntimeException( $message );
@@ -42,5 +91,27 @@ namespace {
 	$import = $template;
 	$skip->invokeArgs( null, array( &$import ) );
 	check( isset( $import['customizeBanner']['body']['description'] ), 'Keep a real setting change in the import.' );
-	echo "Bridge Real Cookie Banner import contracts passed.\n";
+	require __DIR__ . '/../wordpress-plugin/src/Abilities/PrivacyElementorPage.php';
+	$page = \KosmosBridge\Abilities\PrivacyElementorPage::class;
+	$GLOBALS['combined_legal_page'] = (object) array(
+		'post_type' => 'page', 'post_status' => 'publish', 'post_password' => '', 'post_content' => 'Impressum und Datenschutz',
+	);
+	$before = $page::snapshot( 8 );
+	$request = array(
+		'legalNotice' => 8, 'privacyPolicy' => 8,
+		'privacyTemplate' => file_get_contents( __DIR__ . '/../server/app/templates/privacy_elementor_without_maps.json' ),
+		'privacyRevision' => $page::revision( $before ), 'runKey' => str_repeat( 'b', 32 ),
+	);
+	$GLOBALS['rcb_options'][ $class::STATE ] = 'complete';
+	$GLOBALS['test_borlabs_active'] = true;
+	$GLOBALS['test_shared_status'] = 503;
+	$result = $class::finish_privacy( $request );
+	check( is_wp_error( $result ) && 'rcb_switch_reverted_privacy' === $result->code, 'Reject an unreachable shared page.' );
+	check( $GLOBALS['test_borlabs_active'] && ! get_option( 'test_banner_active' ), 'Restore the banner state when the shared page check fails.' );
+	$GLOBALS['test_shared_status'] = 200;
+	$result = $class::finish_privacy( $request );
+	check( is_array( $result ) && $result['banner_active'] && ! $result['privacy_replaced'], 'Finish a shared page without applying the Elementor template.' );
+	check( $result['links'] === array( 'legalNotice' => 8, 'privacyPolicy' => 8 ), 'Confirm both links on the same page.' );
+	check( $page::snapshot( 8 ) === $before && ! $GLOBALS['test_borlabs_active'], 'Preserve the existing legal content and replace Borlabs.' );
+	echo "Bridge Real Cookie Banner import and shared page contracts passed.\n";
 }

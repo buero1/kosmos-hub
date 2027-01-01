@@ -148,6 +148,7 @@ class RealCookieBanner {
 			'selected' => $selected,
 			'resume_supported' => true,
 			'switch_supported' => true,
+			'shared_legal_page_supported' => true,
 			'banner_active' => class_exists( General::class ) && (bool) General::getInstance()->isBannerActive(),
 			'activation_blocked' => self::borlabs_active(),
 			'privacy_replacement_supported' => PrivacyElementorPage::supported(),
@@ -252,9 +253,6 @@ class RealCookieBanner {
 				return self::error( 'rcb_invalid_page', 'Beide Zielseiten müssen veröffentlicht und öffentlich erreichbar sein.', 409 );
 			}
 			$targets[ $type ] = $id;
-		}
-		if ( $targets['legalNotice'] === $targets['privacyPolicy'] ) {
-			return self::error( 'rcb_invalid_page', 'Für Impressum und Datenschutzerklärung sind zwei unterschiedliche Seiten erforderlich.', 409 );
 		}
 		if ( 'complete' === get_option( self::STATE ) && self::verify_links( $targets ) ) {
 			return self::result( $targets );
@@ -409,7 +407,7 @@ class RealCookieBanner {
 			return self::error( 'rcb_forbidden', 'Ein authentifizierter Kosmos Hub ist erforderlich.', 403 );
 		}
 		$targets = array_intersect_key( $input, self::TARGETS );
-		if ( count( $targets ) !== 2 || count( array_unique( $targets ) ) !== 2 ||
+		if ( count( $targets ) !== 2 ||
 			'complete' !== get_option( self::STATE ) || ! class_exists( General::class ) || ! self::verify_links( $targets ) ) {
 			return self::error( 'rcb_switch_unverified', 'Die Bannerlinks müssen vor der Umschaltung verifiziert sein.', 409 );
 		}
@@ -433,6 +431,24 @@ class RealCookieBanner {
 			}
 			if ( $variant !== self::configured_maps_variant() ) {
 				return self::error( 'rcb_privacy_variant_mismatch', 'Die Datenschutzerklärung und die Google-Maps-Einstellungen in Real Cookie Banner passen nicht zusammen.', 409 );
+			}
+			if ( $targets['legalNotice'] === $targets['privacyPolicy'] ) {
+				$id = $targets['privacyPolicy'];
+				$revision = $input['privacyRevision'];
+				if ( ! hash_equals( $revision, PrivacyElementorPage::revision( PrivacyElementorPage::snapshot( $id ) ) ) ) {
+					return self::error( 'rcb_privacy_conflict', 'Die gemeinsame Rechtstext-Seite wurde seit dem Start geändert. Bitte den Ablauf erneut prüfen.', 409 );
+				}
+				$result = self::switch_locked( $targets + array( 'replaceBorlabs' => true ), static function () use ( $id, $revision ) {
+					$response = wp_remote_get( add_query_arg( 'kosmos_banner_check', wp_generate_uuid4(), get_permalink( $id ) ), array(
+						'timeout' => 12,
+						'redirection' => 2,
+						'limit_response_size' => 524288,
+						'headers' => array( 'Cache-Control' => 'no-cache' ),
+					) );
+					return 200 === (int) wp_remote_retrieve_response_code( $response ) &&
+						hash_equals( $revision, PrivacyElementorPage::revision( PrivacyElementorPage::snapshot( $id ) ) );
+				} );
+				return is_wp_error( $result ) ? $result : $result + array( 'privacy_page' => $id, 'privacy_replaced' => false );
 			}
 			if ( true === ( $input['enablePrivacyContainers'] ?? false ) ) {
 				return self::enable_privacy_containers( $targets['privacyPolicy'], $input['privacyRevision'] );
@@ -476,7 +492,7 @@ class RealCookieBanner {
 	private static function switch_locked( $input, $page_check = null ) {
 		$targets = array_intersect_key( $input, self::TARGETS );
 		if ( 'complete' !== get_option( self::STATE ) || ! class_exists( General::class ) ||
-			count( $targets ) !== 2 || count( array_unique( $targets ) ) !== 2 ||
+			count( $targets ) !== 2 ||
 			! self::verify_links( $targets ) ) {
 			return self::error( 'rcb_switch_unverified', 'Die Bannerlinks müssen vor der Umschaltung verifiziert sein.', 409 );
 		}
@@ -497,7 +513,7 @@ class RealCookieBanner {
 		$rcb_was_active = (bool) General::getInstance()->isBannerActive();
 		if ( $rcb_was_active && ! $borlabs_was_active ) {
 			if ( $page_check && ( null !== self::switch_health_failure() || ! $page_check() ) ) {
-				return self::error( 'rcb_privacy_unverified', 'Die öffentliche Datenschutzseite oder die Consent-Links konnten nicht bestätigt werden.', 502 );
+				return self::error( 'rcb_privacy_unverified', 'Die öffentliche Rechtstext-Seite konnte nicht bestätigt werden.', 502 );
 			}
 			return self::result( $targets ) + array( 'borlabs_replaced' => false );
 		}
@@ -544,7 +560,7 @@ class RealCookieBanner {
 				'health' => 'Die Website-Prüfung konnte nicht ausgeführt werden.',
 				'home' => 'Der WordPress-interne Abruf der Startseite ist fehlgeschlagen.',
 				'rest' => 'Der WordPress-interne Abruf der REST-Schnittstelle ist fehlgeschlagen.',
-				'privacy' => 'Auf der öffentlichen Datenschutzseite wurden nicht beide Einwilligungslinks bestätigt.',
+				'privacy' => 'Die öffentliche Rechtstext-Seite konnte nicht bestätigt werden.',
 			);
 			return self::error( 'rcb_switch_reverted_' . $failed_check, $messages[ $failed_check ], 502 );
 		}
