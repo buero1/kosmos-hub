@@ -12,6 +12,11 @@ namespace {
 		throw new RuntimeException( 'Supply the stock W3 Total Cache 2.11.1 wp-content/db.php as the fixture.' );
 	}
 
+	$page_fixture = $argv[2] ?? '';
+	$page_stock = is_readable( $page_fixture ) ? file_get_contents( $page_fixture ) : '';
+	if ( hash( 'sha256', $page_stock ) !== '3d54193346e3fa8bfe8ed2abd5b9033e323ad7e2cf813620831adb6162fdddd7' ) {
+		throw new RuntimeException( 'Supply the stock W3 Total Cache 2.11.1 wp-content/advanced-cache.php as the second fixture.' );
+	}
 	$directory = sys_get_temp_dir() . '/kosmos-w3-dropin-' . bin2hex( random_bytes( 8 ) );
 	mkdir( $directory, 0700 );
 	mkdir( $directory . '/wp-admin/includes', 0700, true );
@@ -49,7 +54,13 @@ namespace {
 	function activate_plugin( $plugin ) { $GLOBALS['active'][ $plugin ] = true; }
 	function wp_cache_setting( $field, $value ) { $GLOBALS[ $field ] = $value; return true; }
 	function wp_cache_verify_config_file() { return true; }
-	function wpsc_check_advanced_cache() { return true; }
+	function wpsc_check_advanced_cache() {
+		$file = WP_CONTENT_DIR . '/advanced-cache.php';
+		if ( ! file_exists( $file ) && empty( $GLOBALS['fail_profile'] ) ) {
+			file_put_contents( $file, '<?php // WP SUPER CACHE' );
+		}
+		return true;
+	}
 	function wp_cache_check_global_config() { return empty( $GLOBALS['fail_profile'] ); }
 	function wp_clear_scheduled_hook( $hook ) {}
 	function wp_cache_clear_cache() {}
@@ -63,6 +74,7 @@ namespace {
 	}
 
 	require __DIR__ . '/../wordpress-plugin/src/Abilities/W3DatabaseDropin.php';
+	require __DIR__ . '/../wordpress-plugin/src/Abilities/W3PageCacheDropin.php';
 	require __DIR__ . '/../wordpress-plugin/src/Abilities/SuperCacheProfile.php';
 	$profile = \KosmosBridge\Abilities\SuperCacheProfile::class;
 	$dropin = \KosmosBridge\Abilities\W3DatabaseDropin::class;
@@ -113,6 +125,24 @@ namespace {
 			&& ! file_exists( $db ), 'Back up the active drop-in before W3 deletes it during deactivation.' );
 
 		check( $dropin::restore( $stock ) && $stock === file_get_contents( $db ), 'Restore exact bytes when the deactivation hook already removed the file.' );
+		$advanced = WP_CONTENT_DIR . '/advanced-cache.php';
+		$unrecognized = $page_stock . "\n// Local change";
+		file_put_contents( $advanced, $unrecognized );
+		unset( $GLOBALS['active'][ $profile::PLUGIN ], $GLOBALS['active'][ $profile::W3 ] );
+		check( 'kosmos_bridge_super_cache_other_cache' === $profile::apply()->code, 'Reject an unverified page cache.' );
+		check( file_get_contents( $advanced ) === $unrecognized, 'Preserve an unverified page cache exactly.' );
+
+		file_put_contents( $advanced, $page_stock );
+		$GLOBALS['fail_profile'] = true;
+		check( is_wp_error( $profile::apply() ) && file_get_contents( $advanced ) === $page_stock, 'Restore the orphaned page-cache file when the switch fails.' );
+		check( file_get_contents( $db ) === $stock, 'Preserve the database file when the switch fails.' );
+		$GLOBALS['fail_profile'] = false;
+
+		$result = $profile::apply();
+		check( ! is_wp_error( $result ) && $profile::status()['configured'], 'Switch with W3 inactive and both W3 files left behind.' );
+		check( $page_stock === base64_decode( get_option( $result['w3_page_backup_option'] ), true ), 'Back up the original page-cache file byte for byte.' );
+		check( ! file_exists( $db ) && false !== strpos( file_get_contents( $advanced ), 'WP SUPER CACHE' ), 'Install the new page-cache file and remove the old database file.' );
+
 	} finally {
 		foreach ( array( $db, WP_CONTENT_DIR . '/advanced-cache.php', WP_CONTENT_DIR . '/db-cluster-config.php', WP_PLUGIN_DIR . '/wp-super-cache/wp-cache.php', ABSPATH . 'wp-admin/includes/plugin.php', ABSPATH . 'wp-admin/includes/file.php' ) as $file ) {
 			if ( is_file( $file ) ) { unlink( $file ); }

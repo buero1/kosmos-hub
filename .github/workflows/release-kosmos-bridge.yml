@@ -72,7 +72,10 @@ jobs:
           curl --fail --silent --show-error --location \
             https://plugins.svn.wordpress.org/w3-total-cache/tags/2.11.1/wp-content/db.php \
             --output tmp/w3tc-2.11.1-db.php
-          php tools/test-bridge-w3-database-dropin.php tmp/w3tc-2.11.1-db.php
+          curl --fail --silent --show-error --location \
+            https://plugins.svn.wordpress.org/w3-total-cache/tags/2.11.1/wp-content/advanced-cache.php \
+            --output tmp/w3tc-2.11.1-advanced-cache.php
+          php tools/test-bridge-w3-database-dropin.php tmp/w3tc-2.11.1-db.php tmp/w3tc-2.11.1-advanced-cache.php
 
       - name: Build plugin package and metadata
         id: package
