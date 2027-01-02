@@ -70,6 +70,14 @@ jobs:
       - name: Check Real Cookie Banner import verification
         run: php tools/test-bridge-rcb-import.php
 
+      - name: Check W3 database drop-in backup and removal
+        run: |
+          mkdir -p tmp
+          curl --fail --silent --show-error --location \
+            https://plugins.svn.wordpress.org/w3-total-cache/tags/2.11.1/wp-content/db.php \
+            --output tmp/w3tc-2.11.1-db.php
+          php tools/test-bridge-w3-database-dropin.php tmp/w3tc-2.11.1-db.php
+
       - name: Build plugin package and metadata
         id: package
         shell: bash

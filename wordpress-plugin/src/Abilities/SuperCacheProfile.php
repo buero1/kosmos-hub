@@ -52,15 +52,21 @@ class SuperCacheProfile {
 		if ( ! self::authorized() ) {
 			return self::error( 'forbidden', 'Ein authentifizierter Kosmos Hub ist erforderlich.', 403 );
 		}
+		return self::profile_status( W3DatabaseDropin::inspect()['kind'] );
+	}
+
+	private static function profile_status( $db_dropin_kind ) {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		return array(
 			'configured' => is_plugin_active( self::PLUGIN ) && ! is_plugin_active( self::W3 )
 				&& defined( 'WP_CACHE' ) && WP_CACHE
 				&& self::matches_settings() && self::has_super_cache_dropin()
-				&& wp_next_scheduled( 'wp_cache_gc' ) && ! self::has_expert_rules(),
+				&& wp_next_scheduled( 'wp_cache_gc' ) && ! self::has_expert_rules()
+				&& in_array( $db_dropin_kind, array( 'absent', 'other' ), true ),
 			'w3_active' => is_plugin_active( self::W3 ),
 			'plugin_active' => is_plugin_active( self::PLUGIN ),
 			'timeout_seconds' => (int) ( $GLOBALS['cache_max_time'] ?? 0 ),
+			'w3_db_dropin' => $db_dropin_kind,
 		);
 	}
 
@@ -91,9 +97,16 @@ class SuperCacheProfile {
 	private static function switch_profile() {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		require_once ABSPATH . 'wp-admin/includes/file.php';
-		$previous = self::status();
+		$db_dropin = W3DatabaseDropin::inspect();
+		$previous = self::profile_status( $db_dropin['kind'] );
 		if ( $previous['configured'] ) {
-			return array( 'w3_deactivated' => false, 'changed' => false );
+			return array( 'w3_deactivated' => false, 'changed' => false, 'w3_db_backup_option' => null );
+		}
+		if ( 'cluster' === $db_dropin['kind'] ) {
+			return self::error( 'w3_db_cluster', 'Die W3-Datenbankdatei gehört zu einer Datenbank-Cluster-Konfiguration.' );
+		}
+		if ( 'unverified' === $db_dropin['kind'] ) {
+			return self::error( 'w3_db_unverified', 'Die vorhandene db.php konnte nicht eindeutig geprüft werden.' );
 		}
 		if ( ! is_file( WP_PLUGIN_DIR . '/' . self::PLUGIN ) || defined( 'DISABLE_SUPERCACHE' ) ) {
 			return self::error( 'unsupported', 'WP Super Cache fehlt oder der Seiten-Cache ist serverseitig deaktiviert.' );
@@ -110,7 +123,17 @@ class SuperCacheProfile {
 			return self::error( 'expert_rules', 'Die bisherigen WP-Super-Cache-Regeln in .htaccess können nicht sicher entfernt werden.' );
 		}
 
+		$db_contents = $db_dropin['contents'] ?? null;
+		$db_backup = null;
+		if ( null !== $db_contents ) {
+			try {
+				$db_backup = W3DatabaseDropin::backup( $db_contents );
+			} catch ( \RuntimeException $error ) {
+				return self::error( 'w3_db_backup_failed', $error->getMessage() );
+			}
+		}
 		$old_settings = array_intersect_key( $GLOBALS, self::settings() );
+		$checking_db_dropin = false;
 		try {
 			if ( $previous['w3_active'] ) {
 				deactivate_plugins( self::W3 );
@@ -145,6 +168,8 @@ class SuperCacheProfile {
 				|| ! wpsc_remove_marker( $htaccess, 'WPSuperCache' ) || self::has_expert_rules() ) ) {
 				throw new \RuntimeException( 'Die bisherigen Expert-Regeln konnten nicht entfernt werden.' );
 			}
+			$checking_db_dropin = true;
+			W3DatabaseDropin::remove( $db_contents );
 		} catch ( \Throwable $error ) {
 			if ( ! $previous['plugin_active'] && is_plugin_active( self::PLUGIN ) ) {
 				deactivate_plugins( self::PLUGIN );
@@ -156,12 +181,15 @@ class SuperCacheProfile {
 			if ( $previous['w3_active'] && ! is_plugin_active( self::W3 ) ) {
 				activate_plugin( self::W3 );
 			}
-			return self::error( 'switch_failed', $error->getMessage() . ' Bitte den Cache-Status in WordPress kontrollieren.' );
+			if ( $previous['w3_active'] && null !== $db_contents && ! W3DatabaseDropin::restore( $db_contents ) ) {
+				return self::error( 'w3_db_rollback_unconfirmed', 'Die Wiederherstellung der W3-Datenbankdatei konnte nicht bestätigt werden. Die Sicherung ist vorhanden.' );
+			}
+			return self::error( $checking_db_dropin ? 'w3_db_cleanup_failed' : 'switch_failed', $error->getMessage() . ' Bitte den Cache-Status in WordPress kontrollieren.' );
 		}
 		wp_clear_scheduled_hook( 'wp_cache_preload_hook' );
 		wp_clear_scheduled_hook( 'wp_cache_full_preload_hook' );
 		wp_cache_clear_cache();
-		return array( 'w3_deactivated' => $previous['w3_active'], 'changed' => true );
+		return array( 'w3_deactivated' => $previous['w3_active'], 'changed' => true, 'w3_db_backup_option' => $db_backup );
 	}
 
 	private static function check_wp_cache_config() {
