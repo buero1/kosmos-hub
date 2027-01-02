@@ -66,6 +66,7 @@ class RealCookieBanner {
 						'privacyTemplate' => array( 'type' => 'string', 'maxLength' => 262144 ),
 						'privacyRevision' => array( 'type' => 'string', 'pattern' => '^[a-f0-9]{64}$' ),
 					'enablePrivacyContainers' => array( 'type' => 'boolean' ),
+						'homeCheckTimeoutSeconds' => array( 'type' => 'integer', 'minimum' => 20, 'maximum' => 45 ),
 						'runKey' => array( 'type' => 'string', 'pattern' => '^[a-f0-9]{32}$' ),
 					),
 					'required' => array( 'legalNotice', 'privacyPolicy', 'privacyTemplate', 'privacyRevision', 'runKey' ),
@@ -421,6 +422,10 @@ class RealCookieBanner {
 			! is_string( $input['runKey'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $input['runKey'] ) ) {
 			return self::error( 'rcb_privacy_input', 'Die Datenschutz-Vorprüfung fehlt oder ist ungültig.', 400 );
 		}
+		$home_timeout = $input['homeCheckTimeoutSeconds'] ?? 20;
+		if ( ! is_int( $home_timeout ) || $home_timeout < 20 || $home_timeout > 45 ) {
+			return self::error( 'rcb_privacy_input', 'Die Wartezeit für die Startseiten-Prüfung ist ungültig.', 400 );
+		}
 		if ( ! add_option( self::LOCK, 'running', '', false ) ) {
 			return self::error( 'rcb_busy', 'Auf dieser Website läuft bereits eine Banner-Einrichtung.', 409 );
 		}
@@ -447,7 +452,7 @@ class RealCookieBanner {
 					) );
 					return 200 === (int) wp_remote_retrieve_response_code( $response ) &&
 						hash_equals( $revision, PrivacyElementorPage::revision( PrivacyElementorPage::snapshot( $id ) ) );
-				} );
+				}, $home_timeout );
 				return is_wp_error( $result ) ? $result : $result + array( 'privacy_page' => $id, 'privacy_replaced' => false );
 			}
 			if ( true === ( $input['enablePrivacyContainers'] ?? false ) ) {
@@ -455,8 +460,8 @@ class RealCookieBanner {
 			}
 			return PrivacyElementorPage::replace(
 				$targets['privacyPolicy'], $input['privacyTemplate'] ?? null, $input['privacyRevision'], $input['runKey'],
-				static function ( $check ) use ( $targets ) {
-					return self::switch_locked( $targets + array( 'replaceBorlabs' => true ), $check );
+				static function ( $check ) use ( $targets, $home_timeout ) {
+					return self::switch_locked( $targets + array( 'replaceBorlabs' => true ), $check, $home_timeout );
 				}
 			);
 		} finally {
@@ -489,7 +494,7 @@ class RealCookieBanner {
 		return array( 'status' => 'containers_configured', 'privacy_page' => $page_id );
 	}
 
-	private static function switch_locked( $input, $page_check = null ) {
+	private static function switch_locked( $input, $page_check = null, $home_timeout = 20 ) {
 		$targets = array_intersect_key( $input, self::TARGETS );
 		if ( 'complete' !== get_option( self::STATE ) || ! class_exists( General::class ) ||
 			count( $targets ) !== 2 ||
@@ -512,7 +517,7 @@ class RealCookieBanner {
 		}
 		$rcb_was_active = (bool) General::getInstance()->isBannerActive();
 		if ( $rcb_was_active && ! $borlabs_was_active ) {
-			if ( $page_check && ( null !== self::switch_health_failure() || ! $page_check() ) ) {
+			if ( $page_check && ( null !== self::switch_health_failure( $home_timeout ) || ! $page_check() ) ) {
 				return self::error( 'rcb_privacy_unverified', 'Die öffentliche Rechtstext-Seite konnte nicht bestätigt werden.', 502 );
 			}
 			return self::result( $targets ) + array( 'borlabs_replaced' => false );
@@ -536,7 +541,7 @@ class RealCookieBanner {
 				throw new \RuntimeException();
 			}
 			$failed_check = 'health';
-			$health_failure = self::switch_health_failure();
+			$health_failure = self::switch_health_failure( $home_timeout );
 			if ( null !== $health_failure ) {
 				$failed_check = $health_failure;
 				throw new \RuntimeException();
@@ -567,11 +572,11 @@ class RealCookieBanner {
 		return self::result( $targets ) + array( 'borlabs_replaced' => $borlabs_was_active );
 	}
 
-	private static function switch_health_failure() {
+	private static function switch_health_failure( $home_timeout ) {
 		$nonce = wp_generate_uuid4();
 		foreach ( array( 'home' => home_url( '/' ), 'rest' => rest_url() ) as $check => $url ) {
 			$response = wp_remote_get( add_query_arg( 'kosmos_banner_check', $nonce, $url ), array(
-				'timeout' => 'home' === $check ? 20 : 12,
+				'timeout' => 'home' === $check ? $home_timeout : 12,
 				'redirection' => 2,
 				'limit_response_size' => 524288,
 				'headers' => array( 'Cache-Control' => 'no-cache' ),

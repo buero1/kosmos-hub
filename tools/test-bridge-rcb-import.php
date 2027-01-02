@@ -56,6 +56,9 @@ namespace {
 	function get_permalink( $id ) { return home_url( '/rechtliches/' ); }
 	function add_query_arg( $key, $value, $url ) { return $url . '?' . $key . '=' . $value; }
 	function wp_remote_get( $url, $args ) {
+		if ( strpos( $url, '/?kosmos_banner_check' ) !== false && strpos( $url, '/wp-json/' ) === false && strpos( $url, '/rechtliches/' ) === false ) {
+			$GLOBALS['test_home_timeout'] = $args['timeout'];
+		}
 		return strpos( $url, '/rechtliches/' ) !== false ? $GLOBALS['test_shared_status'] : 200;
 	}
 	function wp_remote_retrieve_response_code( $response ) { return $response; }
@@ -108,10 +111,13 @@ namespace {
 	$result = $class::finish_privacy( $request );
 	check( is_wp_error( $result ) && 'rcb_switch_reverted_privacy' === $result->code, 'Reject an unreachable shared page.' );
 	check( $GLOBALS['test_borlabs_active'] && ! get_option( 'test_banner_active' ), 'Restore the banner state when the shared page check fails.' );
+	check( $GLOBALS['test_home_timeout'] === 20, 'Use the standard homepage timeout by default.' );
 	$GLOBALS['test_shared_status'] = 200;
-	$result = $class::finish_privacy( $request );
+	$result = $class::finish_privacy( $request + array( 'homeCheckTimeoutSeconds' => 45 ) );
 	check( is_array( $result ) && $result['banner_active'] && ! $result['privacy_replaced'], 'Finish a shared page without applying the Elementor template.' );
 	check( $result['links'] === array( 'legalNotice' => 8, 'privacyPolicy' => 8 ), 'Confirm both links on the same page.' );
 	check( $page::snapshot( 8 ) === $before && ! $GLOBALS['test_borlabs_active'], 'Preserve the existing legal content and replace Borlabs.' );
+	check( $GLOBALS['test_home_timeout'] === 45, 'Use the bounded override for the homepage request.' );
+	check( is_wp_error( $class::finish_privacy( $request + array( 'homeCheckTimeoutSeconds' => 46 ) ) ), 'Reject a timeout above the supported maximum.' );
 	echo "Bridge Real Cookie Banner import and shared page contracts passed.\n";
 }
