@@ -50,14 +50,25 @@ namespace {
 	function wp_unslash( $value ) { return is_array( $value ) ? array_map( 'wp_unslash', $value ) : ( is_string( $value ) ? stripslashes( $value ) : $value ); }
 	function wp_json_encode( $value ) { return json_encode( $value ); }
 	function get_post_meta( $id, $key, $single ) { $values = $GLOBALS['meta'][ $key ] ?? array(); return $single ? ( $values[0] ?? '' ) : $values; }
+	function add_filter( $hook, $callback, $priority ) { $GLOBALS['filters'][ $hook ][ $priority ] = $callback; }
+	function remove_filter( $hook, $callback, $priority ) { unset( $GLOBALS['filters'][ $hook ][ $priority ] ); }
 	function sanitize_meta( $key, $value, $object_type, $subtype ) {
-		if ( '_elementor_data' === $key && isset( $GLOBALS['editor_sanitizer'] ) ) {
-			$value = $GLOBALS['editor_sanitizer']( $value );
+		if ( '_elementor_data' === $key && is_string( $value ) && strlen( $value ) > 10000 ) {
+			$value = str_replace( '<br>', '<br />', $value );
 		}
-		return '_elementor_data' === $key && is_string( $value ) && strlen( $value ) > 10000
-			? str_replace( '<br>', '<br />', $value ) : $value;
+		foreach ( $GLOBALS['filters'][ "sanitize_{$object_type}_meta_{$key}_for_{$subtype}" ] ?? array() as $filter ) {
+			$value = $filter( $value );
+		}
+		return $value;
 	}
-	function update_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ] = array( sanitize_meta( $key, wp_unslash( $value ), 'post', 'page' ) ); }
+	function update_post_meta( $id, $key, $value ) {
+		$sanitized = sanitize_meta( $key, wp_unslash( $value ), 'post', 'page' );
+		if ( ! isset( $GLOBALS['meta'][ $key ] ) ) {
+			add_post_meta( $id, $key, $value );
+			return;
+		}
+		$GLOBALS['meta'][ $key ] = array( $sanitized );
+	}
 	function add_post_meta( $id, $key, $value ) { $GLOBALS['meta'][ $key ][] = sanitize_meta( $key, wp_unslash( $value ), 'post', 'page' ); }
 	function delete_post_meta( $id, $key ) { unset( $GLOBALS['meta'][ $key ] ); }
 	function clean_post_cache( $id ) {}
@@ -97,12 +108,19 @@ namespace {
 	check( $result->code === 'rcb_privacy_template' && $page::snapshot( 62 ) === $before, 'Unexpected template must be rejected.' );
 	$GLOBALS['meta']['_elementor_data'] = array( wp_json_encode( array( str_repeat( 'x', 10001 ) . '<br>' ) ) );
 	$legacy = $page::snapshot( 62 );
-	$result = $page::replace( 62, $template, $page::revision( $legacy ), $key, $success );
-	check( $result->code === 'rcb_privacy_rollback_unsafe' && $page::snapshot( 62 ) === $legacy, 'Protect existing metadata that WordPress would change during rollback.' );
-	$GLOBALS['meta']['_elementor_data'] = $before['elements'];
+	$GLOBALS['meta']['_elementor_data'] = array( array( 'unexpected metadata type' ) );
+	$invalid = $page::snapshot( 62 );
+	$result = $page::replace( 62, $template, $page::revision( $invalid ), $key, $success );
+	check( $result->code === 'rcb_privacy_rollback_unsafe' && $page::snapshot( 62 ) === $invalid, 'Reject metadata that cannot be restored as a string.' );
 	$change = '<a class="rcb-sc-link rcb-sc-link-change" href="/datenschutz/#consent-change"><span>Privatsphäre-Einstellungen ändern</span></a>';
 	$history = '<a href="#consent-history" class="rcb-sc-link-history rcb-sc-link">Historie der Privatsphäre-Einstellungen</a>';
 	$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . '</main><footer>' . $history . '</footer>';
+	$GLOBALS['meta']['_elementor_data'] = $legacy['elements'];
+	$result = $page::replace( 62, $template, $page::revision( $legacy ), str_repeat( 'd', 32 ), $success );
+	check( $result->code === 'check_failed' && $page::snapshot( 62 ) === $legacy, 'Restore exact legacy Elementor data after a failed public check despite WordPress normalization.' );
+	check( get_post_meta( 62, $page::BACKUP, true )['snapshot'] === $legacy, 'Keep the original legacy data in the backup.' );
+	check( empty( $GLOBALS['filters']['sanitize_post_meta__elementor_data_for_page'] ), 'Remove the temporary restore filter.' );
+	$GLOBALS['meta']['_elementor_data'] = $before['elements'];
 	$result = $page::replace( 62, $template, $revision, $key, $success );
 	check( $result->code === 'check_failed' && $page::snapshot( 62 ) === $before, 'Failed switch must restore both the builder data and original text.' );
 	$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . $history . '</main>';
@@ -117,56 +135,5 @@ namespace {
 	check( $result['privacy_replaced'] === true, 'Same confirmed run may be safely checked again.' );
 	$result = $page::replace( 62, $without_maps, $page::revision( $page::snapshot( 62 ) ), str_repeat( 'c', 32 ), $success );
 	check( $result['privacy_replaced'] === true, 'The template without Maps keeps the page ID and consent links.' );
-	$wordpress = getenv( 'BRIDGE_WORDPRESS_ROOT' );
-	if ( $wordpress ) {
-		$includes = $wordpress . '/wp-includes';
-		require $includes . '/class-wp-token-map.php';
-		require $includes . '/utf8.php';
-		spl_autoload_register( static function ( $class ) use ( $includes ) {
-			if ( 0 === strpos( $class, 'WP_HTML_' ) ) {
-				require $includes . '/html-api/class-' . strtolower( str_replace( '_', '-', $class ) ) . '.php';
-			}
-		} );
-		require $includes . '/html-api/html5-named-character-references.php';
-
-		$legacy_html = '<p style="color: red ;"><br /><a target="_blank" rel="noopener" href="/privacy/">Text</a></p>';
-		$canonical_html = '<p style="color:red"><br><a rel="noopener" target="_blank" href="/privacy/">Text</a></p>';
-		$document = static function ( $html ) {
-			return wp_json_encode( array( array( 'settings' => array( 'editor' => $html ) ) ) );
-		};
-		$original_data = $document( $legacy_html );
-		$normalized_data = $document( $canonical_html );
-		$GLOBALS['editor_sanitizer'] = static function ( $value ) use ( $original_data, $normalized_data ) {
-			return $value === $original_data ? $normalized_data : $value;
-		};
-		$GLOBALS['meta']['_elementor_data'] = array( $original_data );
-		$original = $page::snapshot( 62 );
-		$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . '</main>';
-		$result = $page::replace( 62, $template, $page::revision( $original ), str_repeat( 'd', 32 ), $success );
-		check( $result->code === 'check_failed', 'Equivalent markup can progress to the public-page check.' );
-		check( get_post_meta( 62, '_elementor_data', true ) === $normalized_data, 'Rollback restores the verified equivalent markup.' );
-		check( get_post_meta( 62, $page::BACKUP, true )['snapshot'] === $original, 'Keep the original markup in the backup on rollback.' );
-
-		$GLOBALS['meta']['_elementor_data'] = array( $original_data );
-		$GLOBALS['public_html'] = '<main data-elementor-id="62">' . $change . $history . '</main>';
-		$result = $page::replace( 62, $template, $page::revision( $original ), str_repeat( 'e', 32 ), $success );
-		check( $result['privacy_replaced'] === true, 'Equivalent markup must not block a verified switch.' );
-
-		foreach ( array(
-			str_replace( 'color:red', 'color:blue', $canonical_html ),
-			str_replace( '/privacy/', '/other/', $canonical_html ),
-			str_replace( '>Text<', '>Other<', $canonical_html ),
-		) as $unsafe_html ) {
-			$unsafe_data = $document( $unsafe_html );
-			$GLOBALS['editor_sanitizer'] = static function ( $value ) use ( $original_data, $unsafe_data ) {
-				return $value === $original_data ? $unsafe_data : $value;
-			};
-			$GLOBALS['meta']['_elementor_data'] = array( $original_data );
-			$result = $page::replace( 62, $template, $page::revision( $original ), str_repeat( 'f', 32 ), $success );
-			check( $result->code === 'rcb_privacy_rollback_unsafe' && $page::snapshot( 62 ) === $original, 'Reject changed CSS values, links, or text before writing.' );
-		}
-		unset( $GLOBALS['editor_sanitizer'] );
-	}
-
 	echo "Bridge privacy-page contracts passed.\n";
 }

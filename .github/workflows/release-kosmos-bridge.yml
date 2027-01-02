@@ -61,11 +61,7 @@ jobs:
         run: php tools/test-bridge-seo.php
 
       - name: Check privacy page replacement and rollback
-        run: |
-          curl --fail --silent --show-error --location https://wordpress.org/wordpress-7.2.zip --output tmp/wordpress-7.2.zip
-          echo "1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7  tmp/wordpress-7.2.zip" | sha256sum --check
-          unzip -q tmp/wordpress-7.2.zip 'wordpress/wp-includes/html-api/*' 'wordpress/wp-includes/class-wp-token-map.php' 'wordpress/wp-includes/utf8.php' -d tmp
-          BRIDGE_WORDPRESS_ROOT="$PWD/tmp/wordpress" php tools/test-bridge-privacy-page.php
+        run: php tools/test-bridge-privacy-page.php
 
       - name: Check Real Cookie Banner import verification
         run: php tools/test-bridge-rcb-import.php
