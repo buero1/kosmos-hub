@@ -246,6 +246,7 @@ class RealCookieBanner {
 			! is_array( $template['blocker'] ?? null ) || ! is_array( $template['customizeBanner'] ?? null ) ) {
 			return self::error( 'rcb_template_invalid', 'Die Real-Cookie-Banner-Vorlage ist unvollständig.', 400 );
 		}
+		$template['settings'] = self::settings_for_import( $template['settings'] );
 		$targets = array();
 		foreach ( self::TARGETS as $type => $slugs ) {
 			$id = $input[ $type ] ?? 0;
@@ -603,6 +604,17 @@ class RealCookieBanner {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 		return is_plugin_active( self::BORLABS );
+	}
+
+	private static function settings_for_import( $settings ) {
+		// Empty operator contact fields in shared presets are placeholders.
+		// Keep the site's existing contact details on import and on resume.
+		foreach ( array( 'SETTING_OPERATOR_CONTACT_ADDRESS', 'SETTING_OPERATOR_CONTACT_EMAIL', 'SETTING_OPERATOR_CONTACT_PHONE' ) as $key ) {
+			if ( '' === ( $settings[ $key ] ?? null ) ) {
+				unset( $settings[ $key ] );
+			}
+		}
+		return $settings;
 	}
 
 	private static function normalize_breaks( $value ) {

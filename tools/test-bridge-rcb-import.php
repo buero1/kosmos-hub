@@ -75,6 +75,20 @@ namespace {
 
 	require __DIR__ . '/../wordpress-plugin/src/Abilities/RealCookieBanner.php';
 	$class = \KosmosBridge\Abilities\RealCookieBanner::class;
+	$prepare_settings = new ReflectionMethod( $class, 'settings_for_import' );
+	$prepare_settings->setAccessible( true );
+	$settings = array(
+		'SETTING_OPERATOR_CONTACT_ADDRESS' => '',
+		'SETTING_OPERATOR_CONTACT_EMAIL' => '',
+		'SETTING_OPERATOR_CONTACT_PHONE' => '+49 1234',
+		'SETTING_GCM_LIST_PURPOSES' => '',
+		'SETTING_OPERATOR_CONTACT_FORM_ID' => 0,
+	);
+	$prepared = $prepare_settings->invoke( null, $settings );
+	check( $prepared === array_diff_key( $settings, array(
+		'SETTING_OPERATOR_CONTACT_ADDRESS' => true,
+		'SETTING_OPERATOR_CONTACT_EMAIL' => true,
+	) ), 'Leave site-specific contacts in place while preserving explicit contacts and other settings.' );
 	$skip = new ReflectionMethod( $class, 'skip_matching_texts' );
 	$skip->setAccessible( true );
 	$verify = new ReflectionMethod( $class, 'only_matching_option_errors' );
